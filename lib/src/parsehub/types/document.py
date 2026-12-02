@@ -23,7 +23,7 @@ class TextRun:
 
 BlockKind = Literal[
     "paragraph", "heading", "quote", "details", "list", "table", "code",
-    "media", "poll", "rule", "collage", "localize",
+    "media", "poll", "rule", "collage", "localize", "translation_note",
 ]
 
 

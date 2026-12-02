@@ -371,11 +371,14 @@ class TwitterParser(BaseParser):
                 author_url=profile_url(Platform.TWITTER, source.author_handle or ""),
                 poll_index=indexes.get(role),
                 youtube=youtube,
+                source_language=source.source_language,
             )
 
         def related(source: TwitterTweet | None, role: str, youtube: TextRun | None) -> XPost | None:
-            if source and (source.media or youtube or role in indexes or any(r.text.strip() for r in source.segments)):
-                return post(source, source.segments, role, youtube)
+            if source is not None:
+                segments = () if source.article is not None else source.segments
+                if source.media or youtube or role in indexes or any(r.text.strip() for r in segments):
+                    return post(source, segments, role, youtube)
             return None
 
         segments = tweet.segments
@@ -418,7 +421,8 @@ class TwitterParser(BaseParser):
 
         def signer(source: TwitterTweet) -> XPost:
             return XPost((), source.author_name or "", source.author_handle or "",
-                         profile_url(Platform.TWITTER, source.author_handle or ""))
+                         profile_url(Platform.TWITTER, source.author_handle or ""),
+                         source_language=source.source_language)
 
         if (source := tweet.reply_to) and status.reply is None and (reply_article or reply):
             status = replace(status, reply=signer(source))

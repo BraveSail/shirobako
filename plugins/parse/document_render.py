@@ -55,6 +55,7 @@ from plugins.helpers import (
 )
 from plugins.parse.notes import ParseNote
 from plugins.parse.rich_blocks import build_poll_blocks
+from plugins.parse.translation_note import translation_note
 from plugins.parse.x_status import (
     _GALLERY_ITEMS,
     _application_custom_blocks,
@@ -251,6 +252,8 @@ class _Renderer:
             return [InputRichBlockDivider()]
         if kind == "poll":
             return build_poll_blocks(self.polls, node.index, self.lang)
+        if kind == "translation_note":
+            return [translation_note(node.language, self.lang)]
         if kind == "list":
             items = [InputRichBlockListItem(
                 self.children(item, media) or [InputRichBlockParagraph("")],

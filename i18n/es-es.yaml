@@ -120,6 +120,7 @@
 968e5675d74c: '**Plataformas compatibles:**'
 9b3dbf3e3f85: Ocultar "Fuente" en la parte inferior
 9f2179d61e09: La traducción de X requiere sesión iniciada (faltan auth_token / ct0)
+9f4109b135c3: (Traducido)
 a3e3b88377c8: Iniciar
 a4acafd79982: Ya está en la lista blanca
 ab480060abb1: No mostrar registros de errores
@@ -137,6 +138,7 @@ c11154582f8a: Ocultar introducción
 c2236f70c559: Analizar sin usar caché
 c25add78a072: "{t} \n```\n{error}```"
 c4638f9eedae: Eliminado de la lista blanca
+c7939381812e: (Traducido del {language})
 c909e6eb65aa: Porcentaje
 d147c9a262cf: X no devolvió traducción (puede que esta publicación no sea traducible)
 d2282636abc7: Panel de configuración

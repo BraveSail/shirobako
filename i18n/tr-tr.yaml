@@ -120,6 +120,7 @@
 968e5675d74c: '**Desteklenen platformlar:**'
 9b3dbf3e3f85: Alt "Kaynak"u gizle
 9f2179d61e09: X çevirisi oturum açmayı gerektirir (auth_token / ct0 yok)
+9f4109b135c3: (Çevrildi)
 a3e3b88377c8: Başlat
 a4acafd79982: Zaten izin listesinde
 ab480060abb1: Hata günlüklerini gösterme
@@ -137,6 +138,7 @@ c11154582f8a: Özeti Gizle
 c2236f70c559: Önbellek çözümlemesini atla
 c25add78a072: "{t} \n```\n{error}```"
 c4638f9eedae: İzin listesinden çıkarıldı
+c7939381812e: '(Çeviri — kaynak dil: {language})'
 c909e6eb65aa: Oran
 d147c9a262cf: X çeviri döndürmedi (bu gönderi çevrilemiyor olabilir)
 d2282636abc7: Yapılandırma paneli

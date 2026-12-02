@@ -120,6 +120,7 @@
 968e5675d74c: '**Nền tảng được hỗ trợ:**'
 9b3dbf3e3f85: Ẩn "Nguồn" ở dưới cùng
 9f2179d61e09: Dịch trên X cần đăng nhập (thiếu auth_token / ct0)
+9f4109b135c3: (Đã dịch)
 a3e3b88377c8: Bắt đầu
 a4acafd79982: Đã có trong danh sách trắng
 ab480060abb1: Không hiển thị nhật ký lỗi
@@ -137,6 +138,7 @@ c11154582f8a: Ẩn phần giới thiệu
 c2236f70c559: Bypass cache parsing
 c25add78a072: "{t} \n```\n{error}```"
 c4638f9eedae: Đã xóa khỏi danh sách trắng
+c7939381812e: (Dịch từ {language})
 c909e6eb65aa: Tỷ lệ
 d147c9a262cf: X không trả về bản dịch (bài đăng này có thể không dịch được)
 d2282636abc7: Bảng cấu hình

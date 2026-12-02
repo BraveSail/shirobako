@@ -120,6 +120,7 @@
 968e5675d74c: '**Supported platforms:**'
 9b3dbf3e3f85: Hide bottom "Source"
 9f2179d61e09: X translation requires a login session (auth_token / ct0 missing)
+9f4109b135c3: (Translated)
 a3e3b88377c8: Start
 a4acafd79982: Already in the whitelist
 ab480060abb1: Do not display error logs
@@ -137,6 +138,7 @@ c11154582f8a: Hide Introduction
 c2236f70c559: Bypass cache parsing
 c25add78a072: "{t} \n```\n{error}```"
 c4638f9eedae: Removed from the whitelist
+c7939381812e: (Translated from {language})
 c909e6eb65aa: Share
 d147c9a262cf: X returned no translation (this post may not be translatable)
 d2282636abc7: Configuration panel

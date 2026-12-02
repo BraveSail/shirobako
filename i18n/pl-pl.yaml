@@ -120,6 +120,7 @@
 968e5675d74c: '**Obsługiwane platformy:**'
 9b3dbf3e3f85: Ukryj dolny „Źródło”
 9f2179d61e09: Tłumaczenie X wymaga zalogowania (brak auth_token / ct0)
+9f4109b135c3: (Przetłumaczono)
 a3e3b88377c8: Start
 a4acafd79982: Już na liście dozwolonych
 ab480060abb1: Nie pokazuj dziennika błędów
@@ -137,6 +138,7 @@ c11154582f8a: Ukryj wprowadzenie
 c2236f70c559: Omijanie analizy pamięci podręcznej
 c25add78a072: "{t} \n```\n{error}```"
 c4638f9eedae: Usunięto z listy dozwolonych
+c7939381812e: '(Tłumaczenie — język oryginału: {language})'
 c909e6eb65aa: Udział
 d147c9a262cf: X nie zwrócił tłumaczenia (ten post może być nieprzetłumaczalny)
 d2282636abc7: Panel konfiguracji

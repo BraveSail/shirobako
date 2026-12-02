@@ -72,7 +72,7 @@ logger = logger.bind(name="Translate")
 #: 译文缓存 TTL（7 天）—— 推文内容与译文稳定，缓存后重复 ``#t`` 请求零外部 API 往返
 _TRANSLATE_CACHE_TTL = 7 * 24 * 60 * 60
 # 原生译文的 schema / 分段规则变化时只升此版本，不影响旧 Markdown 译文缓存。
-_RUNS_CACHE_VERSION = "v1"
+_RUNS_CACHE_VERSION = "v2"
 _RUNS_CACHE: TypeAdapter[tuple[TextRun, ...]] = TypeAdapter(tuple[TextRun, ...])
 
 #: 我们的界面语言 → X 的 ``dstLang``。
@@ -304,21 +304,22 @@ async def _translate_x_status(
         ("reply", status.reply, str(quote_ids.get("reply") or "").strip()),
         ("quoted", status.quoted, str(quote_ids.get("quoted") or "").strip()),
     ):
-        if tweet_id and post is not None and _has_text(post.segments):
+        if tweet_id and post is not None and not post.translated and _has_text(post.segments):
             targets[role] = (tweet_id, post)
     if not targets:
         return status
 
-    # 有些上下文的回复与引用指向同一帖。先去重，再并发；只换各角色的 segments。
+    # 有些上下文的回复与引用指向同一帖。先去重，再并发。
     ids = tuple(dict.fromkeys(tweet_id for tweet_id, _ in targets.values()))
     client = _build_twitter_client()
     translated = await asyncio.gather(*(_translate_id_runs(client, tweet_id, dst_lang) for tweet_id in ids))
     by_id = dict(zip(ids, translated, strict=True))
-    changes = {
-        role: replace(post, segments=runs)
-        for role, (tweet_id, post) in targets.items()
-        if (runs := by_id[tweet_id]) and runs != post.segments
-    }
+    changes = {}
+    for role, (tweet_id, post) in targets.items():
+        runs = by_id[tweet_id]
+        # 同样的文字不算译文，也不能用服务端较少的实体覆盖原链接或样式。
+        if runs and "".join(run.text for run in runs) != "".join(run.text for run in post.segments):
+            changes[role] = replace(post, segments=runs, translated=True)
     return replace(status, **changes) if changes else status
 
 

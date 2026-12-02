@@ -419,6 +419,8 @@ class Twitter:
         view_count = (node.get("views") or {}).get("count")
         # 点赞数在 legacy.favorite_count (匿名请求同样返回)
         like_count = legacy.get("favorite_count")
+        lang = legacy.get("lang")
+        source_language = lang.strip() if isinstance(lang, str) else ""
         # 标签取**平台实体**（服务端已算好边界）—— 正则猜边界会多吃日文标点（见 hashtags 字段说明）
         legacy_entities = legacy.get("entities")
         if not isinstance(legacy_entities, dict):
@@ -441,6 +443,7 @@ class Twitter:
                 is_sensitive=bool(legacy.get("possibly_sensitive")),
                 hashtags=hashtags,
                 poll=self._parse_poll(node),
+                source_language=source_language,
             )
 
         note_tweet = node.get("note_tweet") or {}
@@ -519,6 +522,7 @@ class Twitter:
             poll=poll,
             trending=self._parse_trending_card(node),
             segments=segments,
+            source_language=source_language,
         )
 
     @staticmethod
@@ -1107,10 +1111,12 @@ class TwitterTweet:
         trending: TrendingCard | None = None,
         *,
         segments: tuple[TextRun, ...] | None = None,
+        source_language: str = "",
     ):
         self.tweet_id = tweet_id
         self.full_text = re.sub(r"\s*https://t\.co/[^\s,]+$", "", full_text or "") if media else full_text
         self.segments = segments if segments is not None else ((TextRun(full_text),) if full_text else ())
+        self.source_language = source_language
         self.media = media
         self.article = article
         self.author_name = author_name

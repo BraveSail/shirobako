@@ -120,6 +120,7 @@
 968e5675d74c: '**Plataformas suportadas:**'
 9b3dbf3e3f85: Ocultar "Source" na parte inferior
 9f2179d61e09: A tradução do X requer sessão iniciada (auth_token / ct0 ausentes)
+9f4109b135c3: (Traduzido)
 a3e3b88377c8: Iniciar
 a4acafd79982: Já está na lista de permissões
 ab480060abb1: Não mostrar logs de erro
@@ -137,6 +138,7 @@ c11154582f8a: Ocultar resumo
 c2236f70c559: Ignorar análise de cache
 c25add78a072: "{t} \n```\n{error}```"
 c4638f9eedae: Removido da lista de permissões
+c7939381812e: (Traduzido do {language})
 c909e6eb65aa: Proporção
 d147c9a262cf: O X não retornou tradução (talvez esta publicação não seja traduzível)
 d2282636abc7: Painel de configuração

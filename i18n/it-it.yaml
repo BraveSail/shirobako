@@ -120,6 +120,7 @@
 968e5675d74c: '**Piattaforme supportate:**'
 9b3dbf3e3f85: Nascondi "Fonte" in basso
 9f2179d61e09: La traduzione di X richiede l'accesso (auth_token / ct0 mancanti)
+9f4109b135c3: (Tradotto)
 a3e3b88377c8: Inizia
 a4acafd79982: Già nella whitelist
 ab480060abb1: Non mostrare i log degli errori
@@ -137,6 +138,7 @@ c11154582f8a: Nascondi introduzione
 c2236f70c559: Bypass cache parsing
 c25add78a072: "{t} \n```\n{error}```"
 c4638f9eedae: Rimosso dalla whitelist
+c7939381812e: '(Tradotto — lingua originale: {language})'
 c909e6eb65aa: Quota
 d147c9a262cf: X non ha restituito alcuna traduzione (forse questo post non è traducibile)
 d2282636abc7: Pannello di configurazione

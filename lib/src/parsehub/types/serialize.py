@@ -301,10 +301,14 @@ def _x_status_from_payload(data: dict[str, Any]) -> XStatus:
 
     def post(fields: dict[str, Any]) -> XPost:
         youtube = fields.get("youtube")
+        language = fields.get("source_language")
         return XPost(**{
             **fields,
             "segments": tuple(text_run(run) for run in fields["segments"]),
             "youtube": text_run(youtube) if youtube is not None else None,
+            # Older entries remain usable, including the separate file_id cache.
+            "source_language": language if isinstance(language, str) else "",
+            "translated": fields.get("translated") is True,
         })
 
     reply = data.get("reply")

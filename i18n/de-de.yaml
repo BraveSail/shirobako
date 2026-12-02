@@ -120,6 +120,7 @@
 968e5675d74c: '**Unterstützte Plattformen:**'
 9b3dbf3e3f85: Untere "Quelle" ausblenden
 9f2179d61e09: Die X-Übersetzung erfordert eine Anmeldung (auth_token / ct0 fehlen)
+9f4109b135c3: (Übersetzt)
 a3e3b88377c8: Start
 a4acafd79982: Bereits in der Whitelist
 ab480060abb1: Fehlerprotokolle nicht anzeigen
@@ -137,6 +138,7 @@ c11154582f8a: Einführung ausblenden
 c2236f70c559: Cache-Parsing umgehen
 c25add78a072: "{t} \n```\n{error}```"
 c4638f9eedae: Von der Whitelist entfernt
+c7939381812e: '(Übersetzt aus: {language})'
 c909e6eb65aa: Anteil
 d147c9a262cf: X hat keine Übersetzung geliefert (dieser Beitrag ist evtl. nicht übersetzbar)
 d2282636abc7: Konfigurationspanel

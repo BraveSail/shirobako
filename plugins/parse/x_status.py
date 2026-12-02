@@ -45,6 +45,7 @@ from plugins.helpers import (
 )
 from plugins.parse.notes import ParseNote, note_block
 from plugins.parse.rich_blocks import SpoilerPhotoBlock, SpoilerVideoBlock, build_poll_blocks
+from plugins.parse.translation_note import translation_note
 
 if TYPE_CHECKING:
     from repo.settings import SettingsConfig
@@ -164,6 +165,8 @@ def _post_content(
     post: XPost, polls: Sequence, *, summary: str, lang: str, fold: bool, quoted: bool,
 ) -> list[InputRichBlock]:
     blocks = _body(post, summary=summary, fold=fold, quoted=quoted)
+    if post.translated and blocks:
+        blocks.insert(0, translation_note(post.source_language, lang))
     blocks.extend(build_poll_blocks(polls, post.poll_index, lang))
     if post.youtube and post.youtube.text:
         blocks.append(_paragraph([post.youtube], italic=True))

@@ -120,6 +120,7 @@
 968e5675d74c: '**Platform yang didukung:**'
 9b3dbf3e3f85: Sembunyikan "Sumber" di bagian bawah
 9f2179d61e09: Terjemahan X memerlukan sesi masuk (auth_token / ct0 tidak ada)
+9f4109b135c3: (Diterjemahkan)
 a3e3b88377c8: Mulai
 a4acafd79982: Sudah ada di daftar putih
 ab480060abb1: Jangan tampilkan log kesalahan
@@ -137,6 +138,7 @@ c11154582f8a: Sembunyikan deskripsi
 c2236f70c559: Melewati parsing cache
 c25add78a072: "{t} \n```\n{error}```"
 c4638f9eedae: Dihapus dari daftar putih
+c7939381812e: (Diterjemahkan dari bahasa {language})
 c909e6eb65aa: Persentase
 d147c9a262cf: X tidak mengembalikan terjemahan (postingan ini mungkin tidak dapat diterjemahkan)
 d2282636abc7: Panel konfigurasi

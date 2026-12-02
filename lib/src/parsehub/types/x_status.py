@@ -20,6 +20,8 @@ class XPost:
     author_url: str = ""
     poll_index: int | None = None
     youtube: TextRun | None = None
+    source_language: str = ""
+    translated: bool = False  # Set only on a translated display copy.
 
 
 @dataclass(frozen=True)
@@ -294,10 +296,9 @@ def text_runs(
             return
         for index in range(first, last):
             value = text[max(start, boundaries[index]) : min(end, boundaries[index + 1])]
-            if not translation:
-                # Decode X's three escaped characters, once, after indexing the raw text.
-                # HTML5's broader named/numeric entity table is not a source-text parser.
-                value = _ESCAPE.sub(lambda m: _ESCAPES[m.group()], value)
+            # Both original and translated X text can carry these escapes.
+            # Decode once, after indexing the raw source; never parse HTML.
+            value = _ESCAPE.sub(lambda m: _ESCAPES[m.group()], value)
             append(value, url, style_ranges[index])
 
     cursor = 0

@@ -14,10 +14,16 @@ def _signer(post: XPost) -> tuple[TextRun, ...]:
     return (TextRun(label, post.author_url),) if label else ()
 
 
+def _translation_note(post: XPost) -> Block:
+    return Block("translation_note", language=post.source_language)
+
+
 def _body(post: XPost, article: tuple[Block, ...] | None = None) -> tuple[Block, ...]:
-    blocks = list(article) if article is not None else (
-        [Block("paragraph", runs=post.segments, role="x_body")] if post.segments else []
-    )
+    blocks = list(article) if article is not None else []
+    if article is None and post.segments:
+        if post.translated:
+            blocks.append(_translation_note(post))
+        blocks.append(Block("paragraph", runs=post.segments, role="x_body"))
     if post.poll_index is not None:
         blocks.append(Block("poll", index=post.poll_index))
     if post.youtube:
@@ -57,16 +63,29 @@ def replace_x_document_text(document: Document | None, status: XStatus) -> Docum
     if document is None:
         return document_from_x(status)
 
-    def body(block: Block, post: XPost | None) -> Block:
-        return replace(block, runs=post.segments) if post and block.role == "x_body" else block
+    def bodies(blocks: tuple[Block, ...], post: XPost | None) -> tuple[Block, ...]:
+        if post is None:
+            return blocks
+        updated = []
+        for block in blocks:
+            if block.role == "x_body":
+                if updated and updated[-1].kind == "translation_note":
+                    updated.pop()  # Reapplying a display result must not duplicate its note.
+                if post.translated and post.segments:
+                    updated.append(_translation_note(post))
+                if block.runs != post.segments:
+                    block = replace(block, runs=post.segments)
+            updated.append(block)
+        result = tuple(updated)
+        return blocks if result == blocks else result
 
     blocks = []
-    for block in document.blocks:
+    for block in bodies(document.blocks, status.main):
         if block.kind == "quote" and block.role in {"reply", "quoted"}:
             post = status.reply if block.role == "reply" else status.quoted
-            block = replace(block, children=tuple(body(child, post) for child in block.children))
-        else:
-            block = body(block, status.main)
+            children = bodies(block.children, post)
+            if children is not block.children:
+                block = replace(block, children=children)
         blocks.append(block)
     return replace(document, blocks=tuple(blocks))
 

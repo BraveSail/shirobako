@@ -19,6 +19,8 @@ def test_status_dtos_expose_the_frozen_contract():
         "author_url",
         "poll_index",
         "youtube",
+        "source_language",
+        "translated",
     )
     assert (run.url, run.styles) == ("", ())
     assert (post.author_name, post.author_handle, post.author_url, post.poll_index, post.youtube) == (
@@ -28,6 +30,7 @@ def test_status_dtos_expose_the_frozen_contract():
         None,
         None,
     )
+    assert (post.source_language, post.translated) == ("", False)
     assert (trending.title, trending.subtitle, trending.url, trending.cover_index) == ("", "", "", 0)
     assert (status.main, status.reply, status.quoted, status.trending) == (post, None, XPost(()), trending)
     for obj, field, value in (
@@ -194,15 +197,12 @@ def test_translation_preserves_verified_readable_url_label():
     )
 
 
-def test_platform_escaping_is_decoded_once_after_entity_indexing():
-    source = "&lt;a&gt; &amp; &amp;lt; &copy; &#62; &notit; #tag"
+@pytest.mark.parametrize("translation", [False, True])
+def test_platform_escaping_is_decoded_once_after_entity_indexing(translation):
+    source = "😀 ~~&lt;&lt; &lt;a&gt; &amp; &amp;lt; &copy; &#62; &notit; #tag"
     entities = {"hashtags": [{"text": "tag", "indices": _bounds(source, "#tag")}]}
-    assert text_runs(source, entities) == (
-        TextRun("<a> & &lt; &copy; &#62; &notit; "),
-        TextRun("#tag", "https://x.com/hashtag/tag"),
-    )
-    assert text_runs(source, entities, translation=True) == (
-        TextRun(source[:-4]),
+    assert text_runs(source, entities, translation=translation) == (
+        TextRun("😀 ~~<< <a> & &lt; &copy; &#62; &notit; "),
         TextRun("#tag", "https://x.com/hashtag/tag"),
     )
 

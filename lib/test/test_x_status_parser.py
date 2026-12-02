@@ -49,6 +49,8 @@ def test_real_note_fixture_uses_codepoint_entities_and_utf16_styles():
     result = asyncio.run(TwitterParser.media_parse(tweet))
 
     main = result.x_status.main
+    assert tweet.source_language == main.source_language == "ja"
+    assert main.translated is False
     assert main.segments == tweet.segments
     assert any("2027年1月7日(木)" in run.text and "bold" in run.styles for run in main.segments)
     assert note["entity_set"]["urls"][0]["expanded_url"] in {run.url for run in main.segments}
@@ -103,6 +105,14 @@ def test_missing_entities_keep_original_body():
     assert "".join(run.text for run in result.x_status.main.segments) == node["legacy"]["full_text"]
 
 
+@pytest.mark.parametrize("bad_lang", [None, 7, ["ko"], " "])
+def test_missing_or_unusable_language_stays_unknown(bad_lang):
+    node = _node("literal")
+    node["legacy"]["lang"] = bad_lang
+    result = _parse(node)
+    assert result.x_status.main.source_language == ""
+
+
 def test_related_media_only_posts_keep_their_typed_cards_in_media_order(monkeypatch):
     def photo_node(tweet_id, handle, prefix=""):
         short = f"https://t.co/{tweet_id}"
@@ -113,7 +123,9 @@ def test_related_media_only_posts_keep_their_typed_cards_in_media_order(monkeypa
     reply = photo_node("2", "reply")
     quoted = photo_node("3", "quoted")
     main = photo_node("1", "author", "正文 ")
-    main["legacy"].update(in_reply_to_status_id_str="2", quoted_status_id_str="3")
+    main["legacy"].update(in_reply_to_status_id_str="2", quoted_status_id_str="3", lang="ko")
+    reply["legacy"]["lang"] = "ja"
+    quoted["legacy"]["lang"] = "en"
     main["quoted_status_result"] = {"result": quoted}
     fetched = []
 
@@ -129,6 +141,8 @@ def test_related_media_only_posts_keep_their_typed_cards_in_media_order(monkeypa
     assert result.x_status.quoted is not None and result.x_status.quoted.segments == ()
     assert result.x_status.reply.author_url == "https://x.com/reply"
     assert result.x_status.quoted.author_url == "https://x.com/quoted"
+    assert (result.x_status.main.source_language, result.x_status.reply.source_language,
+            result.x_status.quoted.source_language) == ("ko", "ja", "en")
     assert [urlsplit(media.url).path for media in result.media] == [
         "/media/author.jpg", "/media/reply.jpg", "/media/quoted.jpg",
     ]
@@ -208,6 +222,7 @@ def test_article_does_not_use_markdown_as_typed_status_source(quote_article):
         "title": "Article",
         "content_state": {"blocks": [{"key": "1", "text": "Article body", "type": "unstyled"}]},
     }}})
+    article["legacy"]["lang"] = "ja"
     if quote_article:
         result = _parse(_node("main body", quoted_status_result={"result": article}))
         assert result.content == "main body"
@@ -218,6 +233,7 @@ def test_article_does_not_use_markdown_as_typed_status_source(quote_article):
         # The status metadata can carry translation targets for surrounding cards,
         # but the article body must never be treated as a translated teaser.
         assert result.x_status.main.segments == ()
+        assert result.x_status.main.source_language == "ja"
         article_body, = result.document.blocks
         assert [run.text for run in article_body.runs] == ["Article body"]
         assert result.markdown_content == "Article body"

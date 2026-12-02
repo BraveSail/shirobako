@@ -8,7 +8,7 @@ import pytest
 from parsehub.errors import TranslationUnavailable
 from parsehub.types import ImageRef, MultimediaParseResult, Poll, PollOption
 from parsehub.types.document import Block, paragraph
-from parsehub.types.x_document import bind_x_attachments, document_from_x
+from parsehub.types.x_document import bind_x_attachments, document_from_x, replace_x_document_text
 from parsehub.types.x_status import TextRun, XPost, XStatus, XTrending
 
 from plugins import translate
@@ -18,9 +18,9 @@ from services.redis_client import cache_key
 URL = "https://x.com/main/status/100"
 LANG = "zh-hans"
 LITERAL = "    原文 **粗體** [_連結](字面) ||\n> 不是引用 &amp;"
-TRANSLATED = "    😀 **译文** [_链接](字面) ||\n> 不是引用 &amp; @author"
+TRANSLATED = "    😀 **译文** [_链接](字面) ||\n> 不是引用 ~~&lt;&lt; &amp; @author"
 TRANSLATED_RUNS = (
-    TextRun(TRANSLATED.removesuffix("@author")),
+    TextRun("    😀 **译文** [_链接](字面) ||\n> 不是引用 ~~<< & "),
     TextRun("@author", "https://x.com/author"),
 )
 
@@ -68,7 +68,7 @@ def source():
     return MultimediaParseResult(
         content="旧通道的文本应原样保留",
         x_status=XStatus(
-            main=XPost((TextRun(LITERAL, styles=("bold",)),)),
+            main=XPost((TextRun(LITERAL, styles=("bold",)),), source_language="ko"),
             quoted=XPost(
                 (TextRun("引用原文"),),
                 author_name="引用作者",
@@ -76,6 +76,7 @@ def source():
                 author_url="https://x.com/quoted",
                 poll_index=0,
                 youtube=TextRun("YouTube 卡片", "https://youtu.be/example"),
+                source_language="ja",
             ),
             trending=XTrending("趋势", "摘要", "https://x.com/i/trending/1", cover_index=0),
         ),
@@ -95,17 +96,37 @@ def test_article_keeps_full_body_and_translates_quoted_status(backend, warm):
 
     _, client = backend
     body = paragraph("Full Article **literal**")
-    quote = TwitterTweet("300", "引用原文", author_name="Author")
+    quote = TwitterTweet("300", "引用原文", author_name="Author", source_language="ja")
     tweet = TwitterTweet("100", "Teaser", article=TwitterArticle("Title", "Legacy article", blocks=(body,)),
-                         quoted_status=quote)
+                         quoted_status=quote, source_language="ko")
     source = asyncio.run(TwitterParser.media_parse(tweet))
     if warm:
         source = result_from_cache_dict(json.loads(json.dumps(result_to_cache_dict(source))))
     display = asyncio.run(translate.translate_for_display(source, URL, LANG))
-    assert display.document.blocks[0] == body
-    assert display.document.blocks[-1].children[0].runs == (TextRun("引用译文"),)
+    article_body, quoted = display.document.blocks
+    assert article_body == body
+    assert quoted.children == (
+        Block("translation_note", language="ja"),
+        Block("paragraph", role="x_body", runs=(TextRun("引用译文"),)),
+    )
+    assert display.x_status.main.translated is False
     assert source.document.blocks[-1].children[0].runs == (TextRun("引用原文"),)
     assert client.calls == [("300", "zh-cn")]
+
+
+def test_quoted_article_body_is_never_marked_or_replaced(backend):
+    from parsehub.parsers.parser.twitter import TwitterParser
+    from parsehub.provider_api.twitter import TwitterArticle, TwitterTweet
+
+    _, client = backend
+    article_body = paragraph("Quoted Article **literal**")
+    article = TwitterTweet(
+        "300", "Article teaser", source_language="ja", article=TwitterArticle("Title", "Legacy", blocks=(article_body,)),
+    )
+    source = asyncio.run(TwitterParser.media_parse(TwitterTweet("100", "Main", quoted_status=article)))
+    display = asyncio.run(translate.translate_for_display(source, URL, LANG))
+    assert display.document.blocks[-1].children == (article_body,)
+    assert client.calls == [("100", "zh-cn")]
 
 
 def test_display_translates_only_native_text_runs(source, backend):
@@ -117,8 +138,8 @@ def test_display_translates_only_native_text_runs(source, backend):
     assert displayed is not source
     assert displayed.x_status == replace(
         status,
-        main=replace(status.main, segments=TRANSLATED_RUNS),
-        quoted=replace(status.quoted, segments=(TextRun("引用译文"),)),
+        main=replace(status.main, segments=TRANSLATED_RUNS, translated=True),
+        quoted=replace(status.quoted, segments=(TextRun("引用译文"),), translated=True),
     )
     assert displayed.content == source.content == original_content
     assert source.x_status is status
@@ -156,9 +177,32 @@ def test_quote_translates_independently_when_main_fails(source, backend, monkeyp
 
     displayed = asyncio.run(run())
     assert displayed.x_status.main is initial.main
-    assert displayed.x_status.reply == replace(initial.reply, segments=(TextRun("回复译文"),))
-    assert displayed.x_status.quoted == replace(initial.quoted, segments=(TextRun("引用译文"),))
+    assert displayed.x_status.reply == replace(initial.reply, segments=(TextRun("回复译文"),), translated=True)
+    assert displayed.x_status.quoted == replace(initial.quoted, segments=(TextRun("引用译文"),), translated=True)
+    reply, main, trending, quoted = document_from_x(displayed.x_status).blocks
+    assert reply.children[:2] == (
+        Block("translation_note"), Block("paragraph", runs=(TextRun("回复译文"),), role="x_body"),
+    )
+    assert main.kind == "paragraph" and main.runs == initial.main.segments
+    assert trending.role == "trending"
+    assert quoted.children[0] == Block("translation_note", language="ja")
     assert source.x_status is initial
+
+
+def test_same_text_with_different_runs_is_not_a_translation(backend):
+    _, client = backend
+    client.responses["100"] = ("same text", {})
+    client.responses["300"] = (" \n", {})
+    source = MultimediaParseResult(
+        x_status=XStatus(main=XPost((TextRun("same text", styles=("bold",)),)),
+                         quoted=XPost((TextRun("quoted original"),))),
+        quote_ids={"quoted": "300"},
+    )
+    original = source.document = document_from_x(source.x_status)
+    assert asyncio.run(translate.translate_for_display(source, URL, LANG)) is source
+    assert source.x_status.main.translated is False
+    assert source.x_status.quoted.translated is False
+    assert source.document is original
 
 
 def test_skips_roles_without_text_even_if_their_ids_exist(source, backend):
@@ -190,22 +234,24 @@ def test_runs_cache_round_trips_without_reading_or_overwriting_legacy_markdown(s
     store, client = backend
     old_key = cache_key("translate", "100", "zh-cn")
     retired_key = cache_key("translate-runs", "v0", "100", "zh-cn")
-    other_language = cache_key("translate-runs", "v1", "100", "zh-tw")
+    pre_decode_key = cache_key("translate-runs", "v1", "100", "zh-cn")
+    other_language = cache_key("translate-runs", translate._RUNS_CACHE_VERSION, "100", "zh-tw")
     untouched = {
         old_key: "已有 Markdown 译文",
         retired_key: '[{"text":"过期结构"}]',
+        pre_decode_key: '[{"text":"旧译文 ~~&lt;&lt;","url":"","styles":[]}]',
         other_language: '[{"text":"繁中譯文"}]',
     }
     store.update(untouched)
 
     first = asyncio.run(translate.translate_for_display(source, URL, LANG))
     assert store.keys() - untouched.keys() == {
-        cache_key("translate-runs", "v1", "100", "zh-cn"),
-        cache_key("translate-runs", "v1", "300", "zh-cn"),
+        cache_key("translate-runs", translate._RUNS_CACHE_VERSION, "100", "zh-cn"),
+        cache_key("translate-runs", translate._RUNS_CACHE_VERSION, "300", "zh-cn"),
     }
     assert [
         {"text": run.text, "url": run.url, "styles": list(run.styles)} for run in TRANSLATED_RUNS
-    ] == json.loads(store[cache_key("translate-runs", "v1", "100", "zh-cn")])
+    ] == json.loads(store[cache_key("translate-runs", translate._RUNS_CACHE_VERSION, "100", "zh-cn")])
     assert first.x_status.main.segments == TRANSLATED_RUNS
 
     second = asyncio.run(translate.translate_for_display(source, URL, LANG))
@@ -222,7 +268,7 @@ def test_bad_native_cache_is_a_local_miss(source, backend, stale):
     legacy_key = cache_key("translate", "100", "zh-cn")
     store[legacy_key] = "旧方案"
     asyncio.run(translate.translate_for_display(source, URL, LANG))
-    main_key = cache_key("translate-runs", "v1", "100", "zh-cn")
+    main_key = cache_key("translate-runs", translate._RUNS_CACHE_VERSION, "100", "zh-cn")
     assert main_key in store
     store[main_key] = stale
     client.calls.clear()
@@ -234,13 +280,11 @@ def test_bad_native_cache_is_a_local_miss(source, backend, stale):
     assert store[legacy_key] == "旧方案"
 
 
-class NativeCacheParseResult(CacheParseResult):
-    # The base cache model gets this same dataclass field in the next phase.
-    x_status: XStatus | None = None
-
-
-def test_warm_file_id_entry_translates_a_copy_from_cached_runs(source, backend):
+@pytest.mark.parametrize("old_cache", [False, True])
+def test_warm_file_id_entry_translates_a_copy_from_cached_runs(source, backend, old_cache):
     _, client = backend
+    source.x_status = replace(source.x_status, reply=XPost((TextRun("回复原文"),), source_language="en"))
+    source.quote_ids["reply"] = "200"
     article = paragraph("Article must stay literal **unsplit**")
     attachment = Block("media", index=1, url="https://example.com/quoted.jpg")
     source.document = bind_x_attachments(
@@ -249,13 +293,25 @@ def test_warm_file_id_entry_translates_a_copy_from_cached_runs(source, backend):
     original_document = source.document
     cold = asyncio.run(translate.translate_for_display(source, URL, LANG))
     assert source.document is original_document
-    assert cold.document.blocks[0].runs == TRANSLATED_RUNS
-    assert cold.document.blocks[1] == original_document.blocks[1]  # Trending card.
-    assert cold.document.blocks[-1].children[0] == article
-    assert cold.document.blocks[-1].children[1].runs == (TextRun("引用译文"),)
-    assert cold.document.blocks[-1].children[-1] == attachment
+    reply, note, main, trending, quoted = cold.document.blocks
+    assert reply.children == (
+        Block("translation_note", language="en"),
+        Block("paragraph", runs=(TextRun("回复译文"),), role="x_body"),
+    )
+    assert note == Block("translation_note", language="ko")
+    assert main.runs == TRANSLATED_RUNS
+    assert trending == original_document.blocks[2]
+    assert quoted.children == (
+        article,
+        Block("translation_note", language="ja"),
+        Block("paragraph", runs=(TextRun("引用译文"),), role="x_body"),
+        Block("poll", index=0),
+        paragraph((source.x_status.quoted.youtube,)),
+        attachment,
+    )
+    assert replace_x_document_text(cold.document, cold.x_status) == cold.document
     entry = CacheEntry(
-        parse_result=NativeCacheParseResult(
+        parse_result=CacheParseResult(
             x_status=source.x_status,
             document=original_document,
             content=source.content,
@@ -271,14 +327,29 @@ def test_warm_file_id_entry_translates_a_copy_from_cached_runs(source, backend):
         ],
         rich=True,
     )
+    data = entry.model_dump(mode="json")
+    if old_cache:
+        for role in ("main", "reply", "quoted"):
+            post = data["parse_result"]["x_status"][role]
+            del post["source_language"]
+            del post["translated"]
+    entry = CacheEntry.model_validate_json(json.dumps(data))
     original = entry.parse_result.model_dump()
     client.calls.clear()
 
     warm = asyncio.run(translate.translate_cache_entry(entry, URL, LANG))
     assert warm is not entry and warm.parse_result is not entry.parse_result
-    assert isinstance(warm.parse_result, NativeCacheParseResult)
-    assert warm.parse_result.x_status == cold.x_status
-    assert warm.parse_result.document == cold.document
+    assert isinstance(warm.parse_result, CacheParseResult)
+    if old_cache:
+        assert warm.parse_result.x_status is not None
+        assert warm.parse_result.document is not None
+        assert warm.parse_result.x_status.main.translated is True
+        assert warm.parse_result.x_status.main.source_language == ""
+        assert warm.parse_result.document.blocks[1] == Block("translation_note")
+    else:
+        assert warm.parse_result.x_status == cold.x_status
+        assert warm.parse_result.document == cold.document
+    assert CacheEntry.model_validate_json(warm.model_dump_json()).parse_result == warm.parse_result
     assert warm.parse_result.author_name == "Original author"
     assert warm.parse_result.tags == ["original tag"]
     assert warm.parse_result.content == entry.parse_result.content
@@ -286,4 +357,5 @@ def test_warm_file_id_entry_translates_a_copy_from_cached_runs(source, backend):
     assert warm.parse_result.quoted_media_count == 1
     assert warm.media == entry.media
     assert entry.parse_result.model_dump() == original
+    assert asyncio.run(translate.translate_cache_entry(warm, URL, LANG)) is warm
     assert client.calls == []
