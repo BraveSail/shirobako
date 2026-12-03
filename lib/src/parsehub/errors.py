@@ -17,6 +17,14 @@ class DownloadError(ParseHubError):
     MSG = __doc__
 
 
+class DownloadRefused(DownloadError):
+    """The provider declined this download; do not retry the same request."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 class DeleteError(ParseHubError):
     """删除文件错误"""
 

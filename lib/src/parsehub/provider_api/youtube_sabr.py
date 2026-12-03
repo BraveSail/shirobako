@@ -19,6 +19,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -28,6 +29,7 @@ from loguru import logger
 __all__ = [
     "SABR_TOOL_DIR",
     "SabrFetchError",
+    "SabrStreamRefused",
     "SabrResult",
     "fetch_sabr_streams",
     "sabr_available",
@@ -36,6 +38,10 @@ __all__ = [
 
 class SabrFetchError(RuntimeError):
     """SABR 取流失败（工具缺失 / 子进程失败 / 产物为空）。"""
+
+
+class SabrStreamRefused(SabrFetchError):
+    """The helper finished without obtaining permission to stream."""
 
 
 def _default_tool_dir() -> Path:
@@ -324,6 +330,17 @@ async def fetch_sabr_streams(  # noqa: PLR0913 - 素材字段本来就多, 平�
         returncode, stdout_text, stderr_text = await _run_tool()
 
     if returncode != 0:
+        # Only the helper's final JSON record is authoritative; stderr can describe earlier attempts.
+        final_line = stdout_text.rstrip().rpartition("\n")[2]
+        try:
+            final = json.loads(final_line)
+        except ValueError:
+            final = None
+        if (
+            isinstance(final, dict) and final.get("ok") is False and isinstance(final.get("error"), str)
+            and re.fullmatch(r"Stream protection attestation rejected after [0-9]+ attempts", final["error"])
+        ):
+            raise SabrStreamRefused("YouTube 未通过本次取流校验，未下载视频。")
         # ⚠️ 报错必须带上**工具自己的 stdout/stderr** —— 只报「退出码 N」会让现场
         # 无法定位（工具把错误写成一行 JSON 到 stdout；node/bun 的报错在 stderr）。
         detail = stdout_text[-500:] or stderr_text[-500:] or f"退出码 {returncode}"
