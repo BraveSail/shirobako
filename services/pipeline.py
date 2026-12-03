@@ -8,6 +8,7 @@ from typing import Any, Protocol
 
 from easy_ai18n import PreLocaleSelector
 from parsehub import DownloadResult
+from parsehub.errors import DownloadRefused
 from parsehub.types import AniRef, AnyParseResult, PostType, ProgressUnit
 
 from core import bs, pl_cfg
@@ -333,9 +334,13 @@ class ParsePipeline:
                     cleanup()
                 return None
             except Exception as e:
-                logger.exception(e)
-                logger.error(f"[{stage}] 失败, 以上为错误信息")
-                if attempt < max_attempts:
+                refused = isinstance(e, DownloadRefused)
+                if refused:
+                    logger.warning(f"[{stage}] 平台已拒绝本次下载，不再重试")
+                else:
+                    logger.exception(e)
+                    logger.error(f"[{stage}] 失败, 以上为错误信息")
+                if not refused and attempt < max_attempts:
                     logger.warning(f"[{stage}] 将在 {retry_delay}s 后重试 ({attempt}/{retries})")
                     await asyncio.sleep(retry_delay)
                     continue

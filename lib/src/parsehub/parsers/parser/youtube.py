@@ -24,6 +24,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from ...errors import DownloadRefused
 from ...provider_api.youtube import (
     VIDEO_ID_RE,
     YoutubePostError,
@@ -34,6 +35,7 @@ from ...provider_api.youtube import (
 )
 from ...provider_api.youtube_sabr import (
     SabrFetchError,
+    SabrStreamRefused,
     fetch_sabr_streams,
 )
 from ...provider_api.youtube_video import (
@@ -369,6 +371,8 @@ class YtbVideoParseResult(VideoParseResult):
                 output_path,
                 max_seconds=float(_LIVE_CAPTURE_SECONDS) if self.info.is_live else 0,
             )
+        except SabrStreamRefused as e:
+            raise DownloadRefused(str(e)) from e
         except SabrFetchError as e:
             raise DownloadError(f"SABR 取流失败: {e}") from e
         finally:
