@@ -4,7 +4,7 @@
   "type": "module",
   "description": "YouTube SABR 取流工 — 用 LuanRT/googlevideo 的 SabrStream 拉高清流到本地文件",
   "dependencies": {
-    "googlevideo": "^5.0.1",
+    "googlevideo": "5.1.0",
     "bgutils-js": "^4.0.3",
     "jsdom": "^26.0.0"
   }

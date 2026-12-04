@@ -1,0 +1,7 @@
+# Upgrade the SABR dependency to googlevideo 5.1.0
+
+- **Phase 0 — Verify release:** The [upstream release](https://github.com/LuanRT/googlevideo/releases/tag/googlevideo-v5.1.0) and npm agree on 5.1.0. The release's UMP result-processing fix does not establish that it resolves previous upstream access refusals.
+- **Phase 1 — Pin and verify:** Bun 1.4.3 regenerated the lock with no other dependency changes. A clean frozen production install matched npm's package integrity. In offline containers both versions exported the same app-facing symbols and produced identical synthetic audio and video format results. The old installed version failed the new version gate; the new one passed. Both offline functional suites passed (1,149 Bot and 1,372 library tests).
+- **Phase 2 — Publish:** Promote only the signed source revision after the complete official pipeline, including smoke on both supported architectures. Verify the commit-specific GHCR index and ARM64 child before use.
+- **Phase 3 — Deploy:** Verify the target is idle, change only the existing Compose image pin, then confirm the process has loaded the expected dependency and has reconnected. Keep the existing digest for rollback. Do not change the app's access, request or retry behavior or include unrelated commits.
+- **Phase 4 — Accept:** Verify a real download after deployment, inspecting the produced file's size, duration and tracks. No Telegram test send is implied. Distinguish a passing download from proof of a permanent upstream fix.
