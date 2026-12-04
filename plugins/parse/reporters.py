@@ -5,7 +5,6 @@ from typing import Any
 
 from easy_ai18n import PreLocaleSelector
 from parsehub import ParseHub
-from parsehub.errors import DownloadRefused
 from pyrogram import Client
 from pyrogram.errors import FloodWait, Forbidden, SlowmodeWait
 from pyrogram.types import (
@@ -29,7 +28,7 @@ from plugins.context import get_config_target
 from plugins.helpers import build_progress_markdown, format_label
 from plugins.parse.inline_rich import build_delivery_blocks, edit_inline_rich_message, has_structured_body
 from plugins.parse.notes import ParseNote, append_content_blocks, note_block
-from plugins.parse.notices import notice_label, rich_notice
+from plugins.parse.notices import error_detail, notice_label, rich_notice
 from plugins.parse.rich_blocks import markdown_to_blocks
 from plugins.parse.sender import MessageSender
 from repo.settings import SettingsConfig
@@ -109,7 +108,7 @@ async def _progress_signature(rich_message: InputRichMessage) -> bytes:
 
 def _error_notice(_t: PreLocaleSelector, stage: str, error: Exception) -> InputRichMessage:
     blocks: list[InputRichBlock] = [notice_label(_t(f"{stage}错误:"))]
-    if detail := (error.reason if isinstance(error, DownloadRefused) else str(error)):
+    if detail := error_detail(error):
         blocks.append(InputRichBlockPreformatted(detail))
     if bs.demo_mode:
         # Strip the fixed formatting of the existing translation key, not the error string.

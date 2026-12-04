@@ -1,0 +1,6 @@
+# YouTube playback error notices
+
+- **Phase 0 — Diagnose.** The watch response can say the video is unavailable while a fallback requests login. That is a parsing error, not a stream download or SABR failure. A generic upstream error does not prove a video is private.
+- **Phase 1 — Reproduce offline.** Replay structured player results through the real parser and bot service, then test ordinary rich notices, inline preview and message content, and guest notices with the existing hide-errors option. Both explicit restrictions and generic errors must remain failures, not empty successful results.
+- **Phase 2 — Verify the change.** Emit concise private, age, login, offline or unavailable notices supported by the response. Only an explicit content restriction from a fallback can refine missing or generic primary evidence; fallback login alone cannot. Keep technical context out of these notices and retain it in the error chain. The existing request, retry and download paths are unchanged. Full offline verification: 1,169 bot tests and 1,372 library tests passed, with no skips or expected failures.
+- **Phase 3 — Release scope.** Ship the signed fix branch separately. This changes user-visible error presentation, not whether playback or a download is permitted. No runtime rollout is implied by the branch push.

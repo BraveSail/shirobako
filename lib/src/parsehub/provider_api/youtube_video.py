@@ -139,6 +139,13 @@ class YoutubeVideoError(RuntimeError):
     """player API 请求失败, 或响应里没有可用的流 (playabilityStatus 非 OK)。"""
 
 
+class YoutubePlayabilityError(YoutubeVideoError):
+    def __init__(self, diagnostic: str, reason: str, *, explicit_restriction: bool = False):
+        super().__init__(diagnostic)
+        self.reason = reason
+        self.explicit_restriction = explicit_restriction
+
+
 # ── 数据结构 ──────────────────────────────────────────────────────────────
 
 _VIDEO_CODECS = ("avc1", "avc3", "av01", "vp9", "vp8", "hev1", "hvc1", "dvh1")
@@ -360,18 +367,58 @@ def _stream_from_raw(raw: Any) -> Stream | None:
     )
 
 
-def _playability_error(data: dict[str, Any]) -> str | None:
-    """``playabilityStatus`` 非 OK 时返回可读原因；OK 返回 ``None``。"""
+_UNPLAYABLE_NOTICE = "YouTube 当前无法播放此视频。"
+
+
+def _playability_error(data: dict[str, Any]) -> YoutubePlayabilityError | None:
+    """Keep the provider diagnostics separate from a verified playback reason."""
     status = data.get("playabilityStatus") or {}
     code = str(status.get("status") or "")
     if code in ("", "OK"):
         return None
-    detail = status.get("reason") or (status.get("errorScreen") or {}).get("playerErrorMessageRenderer", {}).get(
-        "reason", {}
-    )
-    if isinstance(detail, dict):
-        detail = detail.get("simpleText") or "".join(run.get("text", "") for run in detail.get("runs", []))
-    return f"{code}{(': ' + str(detail)) if detail else ''}"
+    screen = status.get("errorScreen")
+    renderer = screen.get("playerErrorMessageRenderer") if isinstance(screen, dict) else None
+    if not isinstance(renderer, dict):
+        renderer = {}
+
+    def text(value: Any) -> str:
+        if isinstance(value, str):
+            return value
+        if not isinstance(value, dict):
+            return ""
+        plain = value.get("simpleText")
+        if isinstance(plain, str) and plain:
+            return plain
+        runs = value.get("runs")
+        if not isinstance(runs, list):
+            return ""
+        return "".join(run["text"] for run in runs if isinstance(run, dict) and isinstance(run.get("text"), str))
+
+    detail = text(status.get("reason"))
+    heading = text(renderer.get("reason"))
+    primary_reason = detail or heading
+    diagnostic = f"{code}: {primary_reason}" if primary_reason else code
+
+    if code == "LIVE_STREAM_OFFLINE":
+        if re.fullmatch(r"Premieres in [0-9]{1,4} (?:day|hour|minute|second)s?", primary_reason):
+            return YoutubePlayabilityError(diagnostic, f"YouTube · {primary_reason}")
+        return YoutubePlayabilityError(diagnostic, "此 YouTube 直播当前未开播。")
+
+    reasons = {
+        re.split(r"\.\s|。", " ".join(part.casefold().split()), maxsplit=1)[0].rstrip(".!！")
+        for part in (detail, heading, text(renderer.get("subreason")))
+    }
+    private_reasons = {
+        "this video is private", "this is a private video", "private video", "这是私享视频", "这是私人视频", "這是私人影片",
+    }
+    if reasons & private_reasons:
+        return YoutubePlayabilityError(diagnostic, "这是 YouTube 私享视频，当前账号没有观看权限。", explicit_restriction=True)
+    age_reasons = {"sign in to confirm your age", "this video is age-restricted"}
+    if code == "AGE_CHECK_REQUIRED" or reasons & age_reasons:
+        return YoutubePlayabilityError(diagnostic, "此 YouTube 视频有年龄限制。", explicit_restriction=True)
+    if code == "LOGIN_REQUIRED":
+        return YoutubePlayabilityError(diagnostic, "YouTube 要求登录后才能观看此视频。")
+    return YoutubePlayabilityError(diagnostic, _UNPLAYABLE_NOTICE)
 
 
 def apply_solved_n(urls: list[str], solved: dict[str, str]) -> dict[str, str]:
@@ -425,7 +472,7 @@ def parse_player_response(data: dict[str, Any], *, video_id: str = "") -> Youtub
     流列表允许为空 —— 由 ``select_streams`` 的 SABR 分支接手（它读 ``video.sabr``）。
     """
     if error := _playability_error(data):
-        raise YoutubeVideoError(error)
+        raise error
 
     details = data.get("videoDetails")
     if not isinstance(details, dict):
@@ -982,11 +1029,14 @@ async def fetch_video(
 
     # ── 主路: GET watch 页（一次拿全流 + 元数据）─────────────────────────
     watch_error = ""
+    watch_reason = ""
     try:
         data, html = await _fetch_watch_page(video_id, proxy=proxy, cookie=cookie)
         video = parse_player_response(data, video_id=video_id)
     except YoutubeVideoError as exc:
         watch_error = str(exc)
+        if isinstance(exc, YoutubePlayabilityError):
+            watch_reason = exc.reason
     except Exception as exc:  # noqa: BLE001 - 网络异常同样降级
         watch_error = f"{type(exc).__name__}: {exc}"
     else:
@@ -1002,12 +1052,15 @@ async def fetch_video(
         visitor = await _get_visitor_data(proxy=proxy, cookie=cookie)
 
     errors: list[str] = [f"watch 页: {watch_error}"]
+    explicit_fallback_reason = ""
     for spec in CLIENTS:
         try:
             data = await _request_player(video_id, spec, proxy=proxy, cookie=cookie, visitor=visitor)
             video = parse_player_response(data, video_id=video_id)
         except YoutubeVideoError as exc:
             errors.append(f"{spec['clientName']}: {exc}")
+            if not explicit_fallback_reason and isinstance(exc, YoutubePlayabilityError) and exc.explicit_restriction:
+                explicit_fallback_reason = exc.reason
         except Exception as exc:  # noqa: BLE001 - 网络/解析异常都要并入原因列表
             errors.append(f"{spec['clientName']}: {exc}")
         else:
@@ -1016,7 +1069,12 @@ async def fetch_video(
             await _prepare_stream_urls(video, data, proxy=proxy)
             return video
 
-    raise YoutubeVideoError("player API 解析失败: " + "; ".join(errors))
+    diagnostic = "player API 解析失败: " + "; ".join(errors)
+    # Only a definite, content-specific restriction can refine a generic watch error.
+    reason = (explicit_fallback_reason or watch_reason) if watch_reason in ("", _UNPLAYABLE_NOTICE) else watch_reason
+    if reason:
+        raise YoutubePlayabilityError(diagnostic, reason)
+    raise YoutubeVideoError(diagnostic)
 
 
 async def _prepare_stream_urls(

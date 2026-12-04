@@ -49,7 +49,7 @@ from plugins.parse.inline_rich import (
     rich_cache_entry,
     upload_media_for_cache,
 )
-from plugins.parse.notices import rich_notice
+from plugins.parse.notices import error_detail, rich_notice
 from plugins.parse.reporters import InlineStatusReporter
 from plugins.parse.rich_blocks import markdown_to_blocks
 from plugins.translate import translate_cache_entry, translate_for_display
@@ -179,7 +179,7 @@ async def call_inline_parse(cli: Client, inline_query: InlineQuery) -> None:
             lang = ""
         await answer_inline(
             inline_query,
-            [build_error_result(t_[lang], str(e))],
+            [build_error_result(t_[lang], e)],
             lang=lang,
             cache_time=0,
         )
@@ -194,17 +194,17 @@ def build_denied_result(_t: PreLocaleSelector) -> InlineQueryResultArticle:
     )
 
 
-def build_error_result(_t: PreLocaleSelector, error: str = "") -> InlineQueryResultArticle:
+def build_error_result(_t: PreLocaleSelector, error: Exception | str = "") -> InlineQueryResultArticle:
     """解析失败时返回的结果项 —— **不要** answer 空列表。
 
     以前失败走 ``answer_inline(inline_query, [])``: 客户端只显示"没有结果",
     用户完全看不出是坏了还是链接不支持（用户报：「inline 像这种出错有问题的
     弹个 result，不要像现在静默」）。现在给一条可点的结果项，description 带
-    平台给的原始原因（如 ``Premieres in 23 hours``），选中后发一条同样的说明。
+    可读的失败原因（如 ``Premieres in 23 hours``），选中后发一条同样的说明。
 
-    :param error: 异常文本，截断到 100 字符（``ParseError`` 里常混着技术细节）
+    :param error: 异常或说明文本；可见原因最多 100 字符。
     """
-    detail = " ".join(str(error or "").split())
+    detail = " ".join(error_detail(error).split())
     if len(detail) > 100:
         detail = detail[:100].rstrip() + "…"
     title = _t("解析失败")

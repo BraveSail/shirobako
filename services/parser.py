@@ -1,6 +1,7 @@
 from typing import Self
 
 from parsehub import ParseHub, Platform
+from parsehub.errors import VideoUnavailable
 from parsehub.types import (
     AnyParseResult,
 )
@@ -44,6 +45,8 @@ class ParseService:
             except Exception as e:
                 logger.warning(f"解析失败, attempt={attempt}/{max_retries}, err={e}")
                 if attempt >= max_retries:
+                    if isinstance(e, VideoUnavailable):
+                        raise
                     raise Exception(e) from e
         # 理论上不可达 (最后一次迭代要么 return 要么在上面 raise), 但留着裸 raise
         # 是危险的: 一旦 max_retries 被改成 0 或循环被重构, 就会抛

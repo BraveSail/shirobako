@@ -44,7 +44,7 @@ from plugins.parse.inline_rich import (
     result_summary_text,
     with_cover_fallback,
 )
-from plugins.parse.notices import rich_notice
+from plugins.parse.notices import error_detail, rich_notice
 from plugins.parse.reporters import InlineStatusReporter
 from plugins.parse.rich_blocks import markdown_to_blocks
 from plugins.translate import translate_cache_entry, translate_for_display
@@ -289,7 +289,8 @@ async def _answer(
         logger.error(f"guest 解析失败: url={url} error={type(e).__name__}: {e}")
         if not config.hide_error:
             title = _t("解析错误:")
-            notice = _result(title, _clip(str(e), 200), rich_notice(f"{title}\n\n{e}"))
+            detail = error_detail(e)
+            notice = _result(title, _clip(detail, 200), rich_notice(f"{title}\n\n{detail}"))
             await cli.answer_guest_query(guest_query_id, notice)
         return None
     if parse_result is None:

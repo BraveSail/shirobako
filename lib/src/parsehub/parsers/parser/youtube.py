@@ -24,7 +24,7 @@ from pathlib import Path
 
 from loguru import logger
 
-from ...errors import DownloadRefused
+from ...errors import DownloadRefused, VideoUnavailable
 from ...provider_api.youtube import (
     VIDEO_ID_RE,
     YoutubePostError,
@@ -41,6 +41,7 @@ from ...provider_api.youtube_sabr import (
 from ...provider_api.youtube_video import (
     DEFAULT_MAX_HEIGHT,
     SelectedStreams,
+    YoutubePlayabilityError,
     YoutubeVideo,
     YoutubeVideoError,
     fetch_video,
@@ -106,8 +107,10 @@ class YtbParse(BaseParser):
                 proxy=self.proxy,
                 cookie=cookie_value,
             )
+        except YoutubePlayabilityError as e:
+            raise VideoUnavailable(e.reason) from e
         except YoutubeVideoError as e:
-            raise ParseError(f"无法解析 YouTube 视频: {e}") from e
+            raise VideoUnavailable("暂时无法读取 YouTube 播放信息。") from e
         selected = select_streams(video, max_height=DEFAULT_MAX_HEIGHT, allow_mux=self._ffmpeg_available())
         return YtbVideoParseResult(
             info=video,

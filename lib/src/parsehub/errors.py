@@ -11,6 +11,14 @@ class ParseError(ParseHubError):
     MSG = __doc__
 
 
+class VideoUnavailable(ParseError):
+    """A playback restriction with a safe, user-facing reason."""
+
+    def __init__(self, reason: str):
+        super().__init__(reason)
+        self.reason = reason
+
+
 class DownloadError(ParseHubError):
     """下载错误"""
 
