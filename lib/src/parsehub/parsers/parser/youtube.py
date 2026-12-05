@@ -17,16 +17,9 @@
 
 from __future__ import annotations
 
-import asyncio
 import html
-import os
-import re
-import shutil
 from pathlib import Path
 
-from loguru import logger
-
-from ...errors import DownloadRefused
 from ...provider_api.youtube import (
     VIDEO_ID_RE,
     YoutubePostError,
@@ -35,22 +28,9 @@ from ...provider_api.youtube import (
     fetch_post,
     post_id_from_url,
 )
-from ...provider_api.youtube_sabr import (
-    SabrFetchError,
-    SabrStreamRefused,
-    fetch_sabr_streams,
-)
-from ...provider_api.youtube_standard_vod import download_standard_vod
-from ...provider_api.youtube_video import (
-    DEFAULT_MAX_HEIGHT,
-    SelectedStreams,
-    YoutubeVideo,
-    YoutubeVideoError,
-    fetch_video,
-    select_streams,
-)
+from ...provider_api.youtube_native import download_standard_video, probe_standard_video
+from ...provider_api.youtube_video import SelectedStreams, VideoMetadata, YoutubeVideo
 from ...types import (
-    DownloadError,
     DownloadResult,
     ImageRef,
     MultimediaParseResult,
@@ -59,13 +39,11 @@ from ...types import (
     Poll,
     PollOption,
     ProgressCallback,
-    VideoFile,
     VideoParseResult,
     VideoRef,
 )
 from ...types.document import Block, Document, TextRun, paragraph, plain
-from ...utils.downloader import download
-from ...utils.helpers import image_ext_from_url, profile_url
+from ...utils.helpers import image_ext_from_url, profile_url, to_datetime, to_int
 from ..base.base import BaseParser
 
 #: 直播从**当前时刻**抓多久（秒）。直播的流没有时长, 取流靠墙钟停, 这里定义目标时长；
@@ -86,12 +64,12 @@ class YtbParse(BaseParser):
     __supported_type__ = ["视频", "音乐", "图文"]
     # post 要匹配（早期版本把它排除了, 于是帖子落到「不支持的平台」）；
     # ``@handle`` 频道页仍不支持（那种页面拿不到视频本体）。
-    __match__ = r"^(http(s)?://).*youtu(be|.be)?(\.com)?/(?!live)(?!@).+"
+    __match__ = r"^https?://(?:(?:[\w-]+\.)?youtube\.com/(?!@)|youtu\.be/).+"
     __redirect_keywords__ = ["m.youtube.com"]
     __reserved_parameters__ = ["v", "list", "index"]
 
     async def _do_parse(self, raw_url: str) -> YtbVideoParseResult | MultimediaParseResult:
-        """帖子走页面数据, 其余链接（视频/音乐）走自研 player API。"""
+        """帖子沿用页面解析，视频和音乐走原生 yt_dlp 库。"""
         if post_id_from_url(raw_url):
             return await self._parse_post(raw_url)
         return await self._parse_video(raw_url)
@@ -102,35 +80,39 @@ class YtbParse(BaseParser):
         match = VIDEO_ID_RE.search(raw_url)
         if not match:
             raise ParseError(f"无法从链接中解析出视频 ID: {raw_url}")
-        cookie_value = self.cookie.get_value() if self.cookie else None
-        try:
-            video = await fetch_video(
-                match.group(1),
-                proxy=self.proxy,
-                cookie=cookie_value,
-            )
-        except YoutubeVideoError as e:
-            raise ParseError(f"无法解析 YouTube 视频: {e}") from e
-        selected = select_streams(video, max_height=DEFAULT_MAX_HEIGHT, allow_mux=self._ffmpeg_available())
-        return YtbVideoParseResult(
-            info=video,
-            selected=selected,
-            # ⚠️ 这里**必须**用真实值重建 cookie 串。
-            # 曾经写成 ``str(SecretCookie(cookie_value))`` —— 那走的是
-            # ``SecretCookie.__str__``，它故意返回**脱敏**形式
-            # （``SAPISID=**********``，防日志泄漏）。结果 SABR 工具收到一串
-            # 假 cookie，用它生成的 PO token 绑定了假身份 ⇒
-            # ``Stream protection attestation rejected``。
-            # 症状极具误导性：匿名视频照样能下（假 cookie 等于匿名），
-            # 只有需要登录态的视频才失败，于是看起来像"cookie 失效"或
-            # "SABR 协议变了"，实际是序列化掉了真值。
-            cookie="; ".join(f"{k}={v}" for k, v in cookie_value.items()) if cookie_value else None,
+        video_id = match.group(1)
+        values = self.cookie.get_value() if self.cookie else None
+        cookie = "; ".join(f"{key}={value}" for key, value in values.items()) if values else None
+        meta = await probe_standard_video(video_id, cookie=cookie, proxy=self.proxy)
+        uploader = str(meta.get("uploader_id") or "")
+        upload_date = str(meta.get("upload_date") or "")
+        if len(upload_date) == 8 and upload_date.isascii() and upload_date.isdecimal():
+            upload_date = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
+        info = YoutubeVideo(
+            video_id=video_id,
+            title=str(meta.get("title") or ""),
+            description=str(meta.get("description") or ""),
+            author_name=str(meta.get("channel") or meta.get("uploader") or ""),
+            channel_id=str(meta.get("channel_id") or ""),
+            thumbnail=str(meta.get("thumbnail") or ""),
+            duration=to_int(meta.get("duration")) or 0,
+            is_live=meta.get("live_status") == "is_live",
+            view_count=to_int(meta.get("view_count")),
+            metadata=VideoMetadata(
+                published_at=to_datetime(meta.get("release_timestamp") or meta.get("timestamp") or upload_date),
+                like_count=to_int(meta.get("like_count")),
+                author_handle=uploader.removeprefix("@") if uploader.startswith("@") else "",
+                author_url=str(meta.get("uploader_url") or meta.get("channel_url") or ""),
+            ),
         )
-
-    @staticmethod
-    def _ffmpeg_available() -> bool:
-        """有 ffmpeg 才能 mux 分离流；没有就只能退回合一的 360p 单文件。"""
-        return shutil.which("ffmpeg") is not None
+        selected = SelectedStreams(
+            video_url=f"https://www.youtube.com/watch?v={video_id}",
+            audio_url=None,
+            width=to_int(meta.get("width")) or 0,
+            height=to_int(meta.get("height")) or 0,
+            duration=info.duration,
+        )
+        return YtbVideoParseResult(info=info, selected=selected, cookie=cookie)
 
     # ------------------------------------------------------------------ 帖子
 
@@ -231,31 +213,18 @@ class YtbParse(BaseParser):
 
 
 class YtbVideoParseResult(VideoParseResult):
-    """视频 / 音乐解析结果 —— ``VideoRef.url`` 是 googlevideo **明文直链**。
-
-    - **合一流**（``selected.audio_url is None``）: 交付项目下载器下单个文件。
-    - **分离流**: 分别下视频与音频, 用 ffmpeg ``-c copy`` 合并成一个 mp4
-      （视频带进度回调, 音频静默 —— 用户看到的最大文件是视频）。
-    - **SABR**（``info.sabr`` 非空, 高清流没有明文直链）: 走
-      ``provider_api/youtube_sabr.py`` 的 bun 工具把高清视频 + 音频拉到本地,
-      再用 ffmpeg 合并 —— 直链下载器用不上（SABR 不是普通 HTTP 文件）。
-
-    ``info``（player 元数据）与 ``selected``（选流）都保留为字段, 便于排查与测试。
-    """
+    """YouTube video metadata; the native worker resolves fresh media on download."""
 
     def __init__(self, *, info: YoutubeVideo, selected: SelectedStreams, cookie: str | None = None):
         self.info = info
         self.selected = selected
         self.cookie = cookie
-        """取视频用的 cookie 串（``k=v; k=v``）—— SABR 子进程要用同一个身份。
-        只有走 SABR 时才需要; 明文直链下载自带签名, 用不上。"""
+        """Use the same private session for lookup and native media download."""
         super().__init__(
             title=info.title,
             content=info.description,
             document=plain(info.source_description if info.source_description is not None else info.description),
             author_name=info.author_name,
-            # 作者主页与 handle 来自 WEB client 的 microformat（取流的 VISIONOS 不返回）；
-            # 拿不到就退回 player 的 /channel/<id> 与空 handle（渲染层不显示空项）。
             author_handle=info.metadata.author_handle,
             author_url=info.metadata.author_url or info.author_url,
             published_at=info.metadata.published_at,
@@ -282,240 +251,10 @@ class YtbVideoParseResult(VideoParseResult):
         headers: dict | None = None,
         connections: int = 4,
     ) -> DownloadResult:
-        headers = {**self._download_headers(), **(headers or {})}
-        # SABR: 高清流没有明文直链, 走 bun 工具拉流（不经过直链下载器）
-        if self.info.sabr is not None:
-            # Choose the standard VOD backend before opening any stream; a
-            # refusal from either backend is terminal, not a fallback trigger.
-            if (client := os.environ.get("PARSEHUB_YOUTUBE_YTDLP")) and not self.info.is_live:
-                media = await download_standard_vod(
-                    client, self.info.video_id, output_dir=Path(output_dir),
-                    expected_duration=self.selected.duration, cookie=self.cookie, proxy=proxy,
-                )
-                if callback:
-                    await callback(100, 100, "bytes", *callback_args, **(callback_kwargs or {}))
-                return DownloadResult(media, output_dir)
-            return await self._download_via_sabr(
-                output_dir=Path(output_dir),
-                callback=callback,
-                callback_args=callback_args,
-                callback_kwargs=callback_kwargs or {},
-            )
-        if self.selected.audio_url is None:
-            return await super()._do_download(
-                output_dir=output_dir,
-                callback=callback,
-                callback_args=callback_args,
-                callback_kwargs=callback_kwargs,
-                proxy=proxy,
-                headers=headers,
-                connections=connections,
-            )
-        return await self._download_and_mux(
-            output_dir=Path(output_dir),
-            callback=callback,
-            callback_args=callback_args,
-            callback_kwargs=callback_kwargs or {},
-            proxy=proxy,
-            headers=headers,
-            connections=connections,
+        media = await download_standard_video(
+            self.info.video_id, output_dir=Path(output_dir), expected_duration=self.info.duration,
+            live_seconds=_LIVE_CAPTURE_SECONDS if self.info.is_live else 0, cookie=self.cookie, proxy=proxy,
         )
-
-    async def _download_via_sabr(
-        self,
-        *,
-        output_dir: Path,
-        callback: ProgressCallback | None,
-        callback_args: tuple,
-        callback_kwargs: dict,
-    ) -> DownloadResult:
-        """SABR 路径: bun 工具拉视频+音频到本地 → ffmpeg 合并 → 输出单文件。
-
-        与直链路径的差别: 这里的字节来自 SABR 长连接（UMP 分帧）, 没有可下载的
-        普通 URL —— 所以**不能**走 ``utils/downloader``, 必须先在工具里落盘。
-
-        **输出格式跟素材走**: 选中的编码决定容器 —— vp9 是 webm（配 opus/webm），
-        av1/avc 是 mp4（配 aac/m4a）。ffmpeg 合并后按容器定扩展名（webm 内容不能
-        用 .mp4 撒谎：TG 与播放器都按扩展名识别）。
-
-        失败**明确报错**（``DownloadError``）, 不静默降级到 360p:
-        降级会让用户拿到低画质文件却以为解析成功。
-        """
-        sabr = self.info.sabr
-        if sabr is None:  # _do_download 已按 sabr 分派, 这里只是给类型收窄
-            raise DownloadError("内部错误: SABR 路径缺少素材")
-        if sabr.needs_nsig:
-            raise DownloadError("SABR 播放器签名 (n-sig) 解算失败，无法生成取流地址")
-        temp_dir = output_dir / f".{self.name}.sabr"
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        progress = self._byte_progress(callback, callback_args, callback_kwargs) if callback else None
-
-        # SABR **不估算总字节**（不给 progress_total）: 素材里的 contentLength 是
-        # "最高档"的量级（实测 44MB），而实际选中档只有 20MB —— 报百分比会停在
-        # 51% 再跳到完成，比「不确定态」更糟。传 0 ⇒ 渲染层显示「下载中...」。
-        expected = 0
-
-        try:
-            result = await fetch_sabr_streams(
-                self.info.video_id,
-                abr_url=sabr.abr_url,
-                ustreamer_config=sabr.ustreamer_config,
-                adaptive_formats=list(sabr.adaptive_formats),
-                cookie=self.cookie or "",
-                output_dir=temp_dir,
-                video_quality=sabr.video_quality,
-                codec_priority=sabr.codec_priority,
-                video_itag=sabr.video_itag,
-                audio_itag=sabr.audio_itag,
-                user_agent=self.info.user_agent,
-                progress_callback=progress,
-                progress_total=expected,
-                # 直播: 流里没有时长，必须由工具按墙钟计时（默认 30 秒）
-                is_live=self.info.is_live,
-                live_seconds=0,
-            )
-            # 输出容器 = 工具实际选中的视频容器（webm/mp4）
-            out_ext = result.video_path.suffix.lstrip(".").lower() or "mp4"
-            output_path = output_dir / f"{self.name}.{out_ext}"
-            # 直播按墙钟停, readahead 会多给几秒 → 精确裁到目标时长
-            await self._mux(
-                result.video_path,
-                result.audio_path,
-                output_path,
-                max_seconds=float(_LIVE_CAPTURE_SECONDS) if self.info.is_live else 0,
-            )
-        except SabrStreamRefused as e:
-            video_id = self.info.video_id
-            source_url = (
-                f"https://www.youtube.com/watch?v={video_id}" if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) else None
-            )
-            raise DownloadRefused(str(e), source_url=source_url) from e
-        except SabrFetchError as e:
-            raise DownloadError(f"SABR 取流失败: {e}") from e
-        finally:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-
         if callback:
-            await callback(100, 100, "bytes", *callback_args, **callback_kwargs)
-
-        return DownloadResult(
-            VideoFile(
-                path=str(output_path),
-                width=self.selected.width,
-                height=self.selected.height,
-                duration=self.selected.duration,
-            ),
-            output_dir,
-        )
-
-    def _download_headers(self) -> dict[str, str]:
-        """直链与 player 请求共用同一 client 的 UA。
-
-        googlevideo 一般不看 UA（url 自带签名）, 但带上**实际发请求的那个 client 的 UA**
-        最贴近正常播放器行为, 也更不容易被 CDN 挑刺。
-        """
-        return {"User-Agent": self.info.user_agent} if self.info.user_agent else {}
-
-    async def _download_and_mux(
-        self,
-        *,
-        output_dir: Path,
-        callback: ProgressCallback | None,
-        callback_args: tuple,
-        callback_kwargs: dict,
-        proxy: str | None,
-        headers: dict,
-        connections: int,
-    ) -> DownloadResult:
-        audio_url = self.selected.audio_url
-        if audio_url is None:  # _do_download 已按 audio_url 分派, 这里只是给类型收窄
-            raise DownloadError("内部错误: 分离流缺少音频直链")
-        temp_dir = output_dir / f".{self.name}.mux"
-        temp_dir.mkdir(parents=True, exist_ok=True)
-        video_path = temp_dir / f"video.{self.selected.ext}"
-        audio_path = temp_dir / "audio"
-        progress = self._byte_progress(callback, callback_args, callback_kwargs) if callback else None
-        try:
-            await download(
-                self.selected.video_url,
-                video_path,
-                headers=headers,
-                proxy=proxy,
-                progress=progress,
-                progress_args=callback_args,
-                progress_kwargs=callback_kwargs,
-                connections=connections,
-            )
-            await download(audio_url, audio_path, headers=headers, proxy=proxy, connections=connections)
-
-            output_path = output_dir / f"{self.name}.{self.selected.ext}"
-            await self._mux(video_path, audio_path, output_path)
-        finally:
-            shutil.rmtree(temp_dir, ignore_errors=True)
-
-        if callback:
-            await callback(100, 100, "bytes", *callback_args, **callback_kwargs)
-
-        return DownloadResult(
-            VideoFile(
-                path=str(output_path),
-                width=self.selected.width,
-                height=self.selected.height,
-                duration=self.selected.duration,
-            ),
-            output_dir,
-        )
-
-    @staticmethod
-    def _byte_progress(
-        callback: ProgressCallback,
-        callback_args: tuple,
-        callback_kwargs: dict,
-    ) -> ProgressCallback:
-        """把下载器的 ``(current, total)`` 回调适配成 ``(current, total, "bytes")``。"""
-
-        async def _progress(current: int, total: int, *args, **kwargs) -> None:
-            await callback(current, total, "bytes", *args, **kwargs)
-
-        return _progress
-
-    @staticmethod
-    async def _mux(video_path: Path, audio_path: Path, output_path: Path, *, max_seconds: float = 0) -> None:
-        """ffmpeg ``-c copy`` 合并（不转码, 秒级完成）。失败明确报错, 不产出空文件。
-
-        ``-movflags +faststart`` 只对 mp4/mov 有效 —— webm 输出加上它 ffmpeg 会报错，
-        所以按输出扩展名决定要不要带。
-
-        :param max_seconds: >0 时用 ``-t`` **精确截断**到这个时长。直播取流是按墙钟停的,
-            服务端的 readahead 会多给几秒（实测 30s 目标拿到 40s 内容）, 这里裁齐。
-            关键帧对齐由 ``-c copy`` 决定, 误差在一个 GOP 内（可接受）。
-        """
-        cmd = [
-            "ffmpeg",
-            "-v",
-            "error",
-            "-i",
-            str(video_path),
-            "-i",
-            str(audio_path),
-            "-c",
-            "copy",
-        ]
-        if max_seconds > 0:
-            cmd += ["-t", f"{max_seconds:.3f}"]
-        if output_path.suffix.lower() in (".mp4", ".m4v", ".mov"):
-            cmd += ["-movflags", "+faststart"]
-        cmd += ["-y", str(output_path)]
-        proc = await asyncio.create_subprocess_exec(  # pylint: disable=no-member  # asyncio.subprocess 存在, pylint 解析不到
-            *cmd,
-            stdout=asyncio.subprocess.PIPE,  # pylint: disable=no-member
-            stderr=asyncio.subprocess.PIPE,  # pylint: disable=no-member
-        )
-        _, stderr = await proc.communicate()
-        if proc.returncode != 0 or not output_path.exists() or output_path.stat().st_size == 0:
-            detail = (stderr or b"").decode("utf-8", "replace").strip()[-500:]
-            raise DownloadError(f"ffmpeg 合并音视频失败: {detail or f'退出码 {proc.returncode}'}")
-        logger.info(f"音视频合并完成: {output_path.name} ({output_path.stat().st_size / 1048576:.2f}MB)")
-
-
-__all__ = ["YtbParse"]
+            await callback(100, 100, "bytes", *callback_args, **(callback_kwargs or {}))
+        return DownloadResult(media, output_dir)

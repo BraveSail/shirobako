@@ -38,6 +38,8 @@ dependencies = [
     "cryptography>=49.0.0",
     "gmssl>=3.2.2",
     "signerpy>=0.12.0",
+    "yt-dlp==2026.11.23",
+    "yt-dlp-ejs==0.8.0",
 ]
 
 [project.scripts]
