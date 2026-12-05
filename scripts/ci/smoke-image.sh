@@ -6,6 +6,11 @@ arch=${2:?amd64 or arm64 required}
 platform="linux/$arch"
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "$platform"
 
+# Exercise the actual Bun helper and locked streaming dependency before promotion.
+docker run --rm --network none --platform "$platform" --cap-drop ALL \
+    --security-opt no-new-privileges --entrypoint bun "$image" \
+    test tools/yt-sabr/sabr-refusal.test.mjs
+
 # Keep the network boundary deterministic. The stub accepts the bot's SOCKS5
 # greeting on loopback and holds the connection while Docker runs its probe.
 stub=$(docker run -d --network none --platform "$platform" "$image" python -uc '

@@ -90,10 +90,39 @@ def _runtime() -> str:
 #: 两个变体都见过：``attestation required``（根本没带 token）与
 #: ``attestation rejected after N attempts``（token 带了但服务端不认）。
 _ATTESTATION_MARKERS = ("attestation rejected", "attestation required")
+_ATTESTATION_REFUSED = "attestation_refused"
+
+
+def _final_tool_record(stdout: str) -> dict | None:
+    try:
+        final = json.loads(stdout.rstrip().rpartition("\n")[2])
+    except ValueError:
+        return None
+    return final if isinstance(final, dict) else None
+
+
+def _is_final_attestation_refusal(final: dict | None) -> bool:
+    if final is None or final.get("ok") is not False:
+        return False
+    if final.get("code") == _ATTESTATION_REFUSED:
+        return True
+    error = final.get("error")
+    return isinstance(error, str) and bool(re.fullmatch(r"Stream protection attestation rejected after [0-9]+ attempts", error))
 
 
 def _is_attestation_rejected(stdout: str, stderr: str) -> bool:
     """这次失败是不是「attestation 被拒」（⇒ 值得清缓存重生成 token 再试）。"""
+    final = _final_tool_record(stdout)
+    if final is not None:
+        if _is_final_attestation_refusal(final):
+            return True
+        error = final.get("error")
+        return final.get("ok") is False and isinstance(error, str) and (
+            error == "Cannot proceed with stream: attestation required"
+            # Retain the abbreviated legacy failure's bounded retry, not a new terminal classification.
+            or bool(re.fullmatch(r"attestation rejected after [0-9]+ attempts", error))
+        )
+    # Compatibility for older helpers that did not emit a final JSON record.
     blob = f"{stdout}\n{stderr}"
     return any(marker in blob for marker in _ATTESTATION_MARKERS)
 
@@ -301,20 +330,8 @@ async def fetch_sabr_streams(  # noqa: PLR0913 - 素材字段本来就多, 平�
     logger.info(f"SABR 取流: {video_id} (itag 素材 {len(adaptive_formats)} 条, 产物目录 {output_dir})")
     returncode, stdout_text, stderr_text = await _run_tool()
 
-    # ★ attestation 被拒时清掉该视频的 token 缓存并重试一次。
-    #
-    # 为什么需要: ``sabr.mjs`` 只要缓存文件存在且 ``expiresAt`` 未过期就**无条件复用**
-    # （见那里的注释），而 token 可能已经**在服务端失效** —— 实测同一条视频、
-    # 身份指纹与当前 cookie 完全匹配、expiresAt 还在两天后，仍被
-    # ``attestation rejected after 10 attempts`` 拒掉 10 次后放弃；把那个文件删掉让
-    # 工具重新生成，同一个视频立刻下载成功（1080p h264，3.4MB/15s）。
-    # 工具自己没有「被拒 → 重生成」的回退，所以这条兜底放在这里。
-    #
-    # 为什么是**最多 3 次**而不是 1 次：新生成的 token 也可能被拒 —— 实测连跑 5 次
-    # （每次先植入坏 token 逼它走重生成路径）时，1 次重试的成功率只有 3/5。
-    # BotGuard 的 challenge 在容器里偶发拿到不合格的 attestation，多试几次就能过；
-    # 幂等代价只是「多生成一个 token + 一次 SABR 请求」，远小于让用户重发链接。
-    # 仍设上限：真·持续失败（cookie 已死等）不能无限循环。
+    # The helper exits on refusal before the next attempt is allowed to start.
+    # Keep the existing bounded, per-video recovery here, not in the child.
     replaced = 0
     while returncode != 0 and _is_attestation_rejected(stdout_text, stderr_text) and replaced < _MAX_TOKEN_REGENERATIONS:
         cleared = _clear_pot_cache(video_id, cookie)
@@ -331,15 +348,7 @@ async def fetch_sabr_streams(  # noqa: PLR0913 - 素材字段本来就多, 平�
 
     if returncode != 0:
         # Only the helper's final JSON record is authoritative; stderr can describe earlier attempts.
-        final_line = stdout_text.rstrip().rpartition("\n")[2]
-        try:
-            final = json.loads(final_line)
-        except ValueError:
-            final = None
-        if (
-            isinstance(final, dict) and final.get("ok") is False and isinstance(final.get("error"), str)
-            and re.fullmatch(r"Stream protection attestation rejected after [0-9]+ attempts", final["error"])
-        ):
+        if _is_final_attestation_refusal(_final_tool_record(stdout_text)):
             raise SabrStreamRefused("YouTube 未通过本次取流校验，未下载视频。")
         # ⚠️ 报错必须带上**工具自己的 stdout/stderr** —— 只报「退出码 N」会让现场
         # 无法定位（工具把错误写成一行 JSON 到 stdout；node/bun 的报错在 stderr）。

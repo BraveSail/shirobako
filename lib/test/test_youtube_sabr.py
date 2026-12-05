@@ -260,6 +260,81 @@ def test_fetch_sabr_streams_success(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     assert result.audio_path == audio
 
 
+@pytest.mark.parametrize("exhausted", [False, True])
+def test_structured_refusal_exits_before_next_attempt(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, exhausted: bool,
+) -> None:
+    from parsehub.provider_api import youtube_sabr as mod
+
+    tool_dir = _fake_tool(tmp_path, "// fake")
+    out = tmp_path / "out"
+    expected_runs = 4 if exhausted else 2
+    count = 0
+    cleared = 0
+    active = False
+
+    def clear(video_id: str, _cookie: str) -> str:
+        nonlocal cleared
+        assert video_id == "fixture"
+        assert not active
+        cleared += 1
+        return "fixture-cache.json"
+
+    class _Process(_FakeProc):
+        async def communicate(self) -> tuple[bytes, bytes]:
+            nonlocal active
+            assert active
+            active = False
+            return await super().communicate()
+
+    async def spawn(*_args, **_kwargs):
+        nonlocal count, active
+        assert not active
+        assert cleared == count
+        count += 1
+        active = True
+        if exhausted or count == 1:
+            return _Process(1, b'{"ok":false,"code":"attestation_refused","error":"Stream protection refused"}', b"")
+        video, audio = out / "video.mp4", out / "audio.m4a"
+        video.write_bytes(b"video")
+        audio.write_bytes(b"audio")
+        return _Process(0, json.dumps({
+            "ok": True, "videoPath": str(video), "audioPath": str(audio), "videoBytes": 5, "audioBytes": 5,
+        }).encode(), b"")
+
+    monkeypatch.setattr(mod, "SABR_TOOL_DIR", tool_dir)
+    monkeypatch.setattr(mod, "_runtime", lambda: "/fixture/bun")
+    monkeypatch.setattr(mod, "_clear_pot_cache", clear)
+    monkeypatch.setattr(mod.asyncio, "create_subprocess_exec", spawn)
+    coro = mod.fetch_sabr_streams(
+        "fixture", abr_url="http://127.0.0.1", ustreamer_config="AA==", adaptive_formats=[{"itag": 137}],
+        cookie="", output_dir=out,
+    )
+    if exhausted:
+        with pytest.raises(mod.SabrStreamRefused):
+            asyncio.run(coro)
+    else:
+        assert asyncio.run(coro).video_bytes == 5
+    assert cleared == expected_runs - 1
+    assert count == expected_runs
+    assert not active
+
+
+def test_final_nonrefusal_overrides_earlier_attestation_diagnostics(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    from parsehub.provider_api import youtube_sabr as mod
+
+    def unexpected_clear(*_args):
+        pytest.fail("an earlier diagnostic must not override the final write error")
+
+    monkeypatch.setattr(mod, "_clear_pot_cache", unexpected_clear)
+    tool_dir = _fake_tool(tmp_path, "// fake")
+    proc = _FakeProc(1, b'{"ok":false,"error":"write failed"}', b"previous attestation rejected")
+    with pytest.raises(SabrFetchError, match="write failed"):
+        _run_fetch(monkeypatch, tool_dir, proc, tmp_path / "out")
+
+
 def test_fetch_sabr_streams_nonzero_exit_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     tool_dir = _fake_tool(tmp_path, "// fake")
     out = tmp_path / "out"

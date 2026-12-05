@@ -46,8 +46,8 @@ function exitAfterFlush(code) {
   else process.stdout.write('', done);
 }
 
-function fail(msg) {
-  console.log(JSON.stringify({ ok: false, error: String(msg) }));
+function fail(msg, code) {
+  console.log(JSON.stringify({ ok: false, error: String(msg), code }));
   exitAfterFlush(1);
 }
 
@@ -219,8 +219,8 @@ const fetchWithCookie = (url, options = {}) => {
 const LIVE_DEFAULT_SECONDS = 30;
 
 let vb = 0, ab = 0;
-//: 直播是我们主动停的 —— abort 会走 error 通道，要区分「预期收尾」和「真失败」
-let liveStopped = false;
+const ATTESTATION_REFUSED = 'attestation_refused';
+let stopReason = null;
 
 try {
   // ★ PO Token（attestation）—— 2026-10-22 起 YouTube 对 SABR 返回
@@ -289,11 +289,22 @@ try {
   });
 
   let streamError = null;
+  const stop = (reason) => {
+    if (stopReason !== null) return;
+    stopReason = reason;
+    void stream.abort().catch(() => {});
+  };
+  stream.on('streamProtectionStatusUpdate', ({ status }) => {
+    // This helper uses a single credential. A rejection ends this process's
+    // attempt; pending and late status frames must not end a different one.
+    if (status === 3 && streamError === null) stop(ATTESTATION_REFUSED);
+  });
+  stream.on('finish', () => { stopReason ??= 'finished'; });
   stream.on('error', (e) => {
     const msg = e?.message || String(e);
     // 直播到点是**我们自己 abort** 的: 库会以 'Stream aborted' 走 error 通道,
     // 那是正常收尾, 不是失败（否则每次直播都会被判成下载失败）。
-    if (liveStopped && /abort/i.test(msg)) {
+    if (stopReason === 'live-limit' && msg === 'Stream aborted') {
       console.error(`[sabr] 直播已停止（预期）: ${msg}`);
       return;
     }
@@ -408,11 +419,11 @@ try {
       } catch (e) {
         // 直播到点我们 abort() 时，库用 controller.error() 关闭流 —— read() 会 reject
         // "Stream aborted"。这是**预期收尾**，不是下载失败；已写盘的字节完整保留。
-        if (liveStopped) break;
+        if (stopReason === 'live-limit' && e?.message === 'Stream aborted') break;
         throw e;
       }
       const { done, value } = chunk;
-      if (done) break;
+      if (done || stopReason === ATTESTATION_REFUSED) break;
       if (first) {
         first = false;
         console.error(`[sabr] 收到首个数据块: ${value.length} 字节`);
@@ -441,25 +452,25 @@ try {
     const t0 = Date.now();
     liveWatcher = setInterval(() => {
       const elapsed = Date.now() - t0;
-      if (elapsed >= budgetMs) {
+      if (elapsed >= budgetMs && stopReason === null) {
         console.error(`[sabr] 直播: ${(elapsed / 1000).toFixed(1)}s 到点 (v=${vb} a=${ab}) → 停止`);
-        liveStopped = true;
         clearInterval(liveWatcher);
         liveWatcher = null;
-        Promise.resolve(stream.abort()).catch(() => {});
+        stop('live-limit');
       }
     }, 500);
   }
 
+  const pumps = [
+    pump(videoStream, vFd, (n) => { vb += n; }),
+    pump(audioStream, aFd, (n) => { ab += n; }),
+  ];
   try {
-    await Promise.all([
-      pump(videoStream, vFd, (n) => {
-        vb += n;
-      }),
-      pump(audioStream, aFd, (n) => {
-        ab += n;
-      }),
-    ]);
+    await Promise.all(pumps);
+  } catch (e) {
+    stop('failed');
+    await Promise.allSettled(pumps);
+    throw e;
   } finally {
     if (liveWatcher) clearInterval(liveWatcher);
     // 关 fd 前内核已把数据交给文件系统（write 是同步的），close 只为释放句柄
@@ -475,6 +486,7 @@ try {
     }
   }
 
+  if (stopReason === ATTESTATION_REFUSED) throw new Error('Stream protection attestation rejected');
   // 落盘字节数必须与流内累计一致 —— 不一致说明写丢了（宁可失败也不要截断的产物）
   const vWritten = statSync(videoPath).size;
   const aWritten = statSync(audioPath).size;
@@ -496,5 +508,9 @@ try {
   }));
   exitAfterFlush(0);
 } catch (e) {
-  fail(e?.message || e);
+  if (stopReason === ATTESTATION_REFUSED) {
+    fail('Stream protection attestation rejected', ATTESTATION_REFUSED);
+  } else {
+    fail(e?.message || e);
+  }
 }
