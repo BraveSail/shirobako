@@ -69,11 +69,11 @@ def test_video_links_still_match(url):
     "url",
     [
         "https://www.youtube.com/@aniplusasia2014",
-        "https://www.youtube.com/live/abcdefghijk",
+
     ],
 )
-def test_channel_and_live_links_are_still_rejected(url):
-    """频道页与直播仍不接受（前者拿不到视频本体, 后者是直播）。"""
+def test_channel_links_are_still_rejected(url):
+    """频道页没有固定的视频 ID。"""
     assert not YtbParse.match(url)
 
 
@@ -96,7 +96,7 @@ def test_a_post_url_is_parsed_from_the_page_not_through_the_video_path():
 
     with (
         patch("parsehub.parsers.parser.youtube.fetch_post", new=fake_fetch_post),
-        patch("parsehub.parsers.parser.youtube.fetch_video", new=boom),
+        patch("parsehub.parsers.parser.youtube.probe_standard_video", new=boom),
     ):
         result = asyncio.run(YtbParse().parse(f"https://www.youtube.com/post/{SINGLE_IMAGE_ID}"))
 

@@ -16,16 +16,13 @@ fixture:
 
 import asyncio
 import json
-import shutil
-import subprocess
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from _fakes import FakeResponse
 
-from parsehub.errors import DownloadError
-from parsehub.parsers.parser.youtube import YtbParse, YtbVideoParseResult
+from parsehub.parsers.parser.youtube import YtbParse
 from parsehub.provider_api import youtube_video
 from parsehub.provider_api.youtube import parse_post_page
 from parsehub.provider_api.youtube_video import (
@@ -40,7 +37,7 @@ from parsehub.provider_api.youtube_video import (
     video_id_from_url,
     visitor_data_from_response,
 )
-from parsehub.types import MultimediaParseResult, ParseError, VideoParseResult, VideoRef
+from parsehub.types import MultimediaParseResult, ParseError
 from parsehub.utils import nsig
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -276,50 +273,11 @@ def test_video_id_from_url():
     assert video_id_from_url("https://www.youtube.com/post/abc") == ""
 
 
-def _parse_video_with(player: dict):
-    async def fake_fetch(video_id, **_kwargs):
-        return parse_player_response(player, video_id=video_id)
-
-    with (
-        patch("parsehub.parsers.parser.youtube.fetch_video", new=fake_fetch),
-        patch.object(YtbParse, "_ffmpeg_available", staticmethod(lambda: True)),
-    ):
-        return asyncio.run(YtbParse().parse(VIDEO_URL))
-
-
-def test_parser_video_ref_url_is_a_googlevideo_direct_link():
-    result = _parse_video_with(_player())
-    assert isinstance(result, VideoParseResult)
-    assert isinstance(result.media, VideoRef)
-    assert GOOGLEVIDEO_HOST in result.media.url
-    assert "youtube.com/watch" not in result.media.url
-    assert result.media.width == 1920 and result.media.height == 1080
-    assert result.media.duration == 213
-    # 元数据也带上了
-    assert result.title.startswith("Rick Astley")
-    assert result.author_name == "Rick Astley"
-    assert result.author_url.startswith("https://www.youtube.com/channel/")
-    assert result.view_count == int(_player()["videoDetails"]["viewCount"])
-    assert result.content.startswith("The official video")
-
-
-def test_parser_falls_back_to_muxed_when_ffmpeg_is_missing():
-    async def fake_fetch(video_id, **_kwargs):
-        return parse_player_response(_player("youtube_player_android.json"), video_id=video_id)
-
-    with (
-        patch("parsehub.parsers.parser.youtube.fetch_video", new=fake_fetch),
-        patch.object(YtbParse, "_ffmpeg_available", staticmethod(lambda: False)),
-    ):
-        result = asyncio.run(YtbParse().parse(VIDEO_URL))
-    assert result.media.height == 360  # itag 18 合一档
-
-
 def test_parser_raises_parse_error_when_player_is_unplayable():
     async def fake_fetch(video_id, **_kwargs):
-        return parse_player_response(_player("youtube_player_unavailable.json"), video_id=video_id)
+        raise ParseError("YouTube 未返回可解析的视频或直播。")
 
-    with patch("parsehub.parsers.parser.youtube.fetch_video", new=fake_fetch):
+    with patch("parsehub.parsers.parser.youtube.probe_standard_video", new=fake_fetch):
         with pytest.raises(ParseError):
             asyncio.run(YtbParse().parse(VIDEO_URL))
 
@@ -419,11 +377,7 @@ def test_sabr_uses_the_watch_selected_js_variant_and_caches_each_url(monkeypatch
         video = asyncio.run(fetch_video("dQw4w9WgXcQ"))
         assert video.title and video.sabr is not None
         assert len(js_calls) == 2
-        parsed = YtbVideoParseResult(info=video, selected=select_streams(video))
-        with patch("parsehub.parsers.parser.youtube.fetch_sabr_streams", new_callable=AsyncMock) as fetch_sabr:
-            with pytest.raises(DownloadError, match="SABR.*n-sig"):
-                asyncio.run(parsed.download(tmp_path))
-            fetch_sabr.assert_not_awaited()
+        assert video.sabr.needs_nsig
 
 
 @pytest.mark.parametrize("with_n", [True, False])
@@ -441,7 +395,9 @@ def test_sabr_only_post_player_response_prepares_stream_urls(monkeypatch, with_n
         "mediaCommonConfig": {"mediaUstreamerRequestConfig": {"videoPlaybackUstreamerConfig": "fixture"}},
     }
     monkeypatch.setattr(youtube_video, "_fetch_watch_page", AsyncMock(side_effect=YoutubeVideoError("fixture")))
-    monkeypatch.setattr(youtube_video, "_fetch_web_metadata", AsyncMock(return_value=(youtube_video.VideoMetadata(), "visitor")))
+    monkeypatch.setattr(
+        youtube_video, "_fetch_web_metadata", AsyncMock(return_value=(youtube_video.VideoMetadata(), "visitor")),
+    )
     monkeypatch.setattr(youtube_video, "_request_player", AsyncMock(return_value=player))
     get_js = AsyncMock(return_value="es6")
     monkeypatch.setattr(nsig, "get_player_js", get_js)
@@ -929,88 +885,6 @@ def test_missing_microformat_still_parses_the_streams():
 # ── 分离流的 mux 下载接线（离线, 打桩下载与 mux） ─────────────────────────
 
 
-def test_split_stream_download_fetches_video_and_audio_then_muxes(tmp_path):
-    video = parse_player_response(_player())
-    selected = select_streams(video, allow_mux=True)
-    result = YtbVideoParseResult(info=video, selected=selected)
-
-    requested: list[str] = []
-
-    async def fake_download(url, save_path, **_kwargs):
-        requested.append(url)
-        Path(save_path).parent.mkdir(parents=True, exist_ok=True)
-        Path(save_path).write_bytes(b"x" * 128)
-        return str(save_path)
-
-    muxed: dict = {}
-
-    async def fake_mux(video_path, audio_path, output_path):
-        assert Path(video_path).exists() and Path(audio_path).exists()
-        muxed["video"] = str(video_path)
-        muxed["audio"] = str(audio_path)
-        Path(output_path).write_bytes(b"v" * 4096)
-
-    with (
-        patch("parsehub.parsers.parser.youtube.download", new=fake_download),
-        patch.object(YtbVideoParseResult, "_mux", staticmethod(fake_mux)),
-    ):
-        download_result = asyncio.run(result.download(tmp_path))
-
-    assert requested == [selected.video_url, selected.audio_url]
-    assert muxed["video"] != muxed["audio"]
-    assert download_result.media.path.endswith(".mp4")
-    assert Path(download_result.media.path).stat().st_size == 4096
-    assert download_result.media.duration == 213
-
-
-def test_muxed_stream_download_uses_the_single_file_path(tmp_path):
-    """合一档 (itag 18) -> 直接下单个文件, 不经过 ffmpeg。"""
-    video = parse_player_response(_player("youtube_player_android.json"))
-    selected = select_streams(video, allow_mux=False)
-    assert selected.audio_url is None
-    result = YtbVideoParseResult(info=video, selected=selected)
-
-    requested: list[str] = []
-
-    async def fake_download(url, save_path, **_kwargs):
-        requested.append(url)
-        Path(save_path).parent.mkdir(parents=True, exist_ok=True)
-        Path(save_path).write_bytes(b"x" * 2048)
-        return str(save_path)
-
-    # 合一档走基类 `ParseResult._do_download`, 它用的是 `types.result` 里绑定的 download
-    with patch("parsehub.types.result.download", new=fake_download):
-        download_result = asyncio.run(result.download(tmp_path))
-
-    assert requested == [selected.video_url]
-    assert download_result.media.height == 360
-    assert Path(download_result.media.path).stat().st_size == 2048
-
-
-@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="需要 ffmpeg")
-def test_real_ffmpeg_mux_produces_a_playable_mp4(tmp_path):
-    """真跑一次 ffmpeg 合并: 生成的 mp4 里确实有一条视频流 + 一条音频流。"""
-    video_in = tmp_path / "in_video.mp4"
-    audio_in = tmp_path / "in_audio.m4a"
-    out = tmp_path / "out.mp4"
-    for cmd in (
-        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=10", "-t", "1", "-y", str(video_in)],
-        ["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=440", "-t", "1", "-y", str(audio_in)],
-    ):
-        subprocess.run(cmd, check=True, capture_output=True)
-
-    asyncio.run(YtbVideoParseResult._mux(video_in, audio_in, out))
-
-    assert out.stat().st_size > 0
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type", "-of", "csv=p=0", str(out)],
-        check=True,
-        capture_output=True,
-        text=True,
-    ).stdout
-    assert "video" in probe and "audio" in probe
-
-
 # ── ⑤ 帖子路径不受影响（回归） ────────────────────────────────────────────
 
 
@@ -1027,7 +901,7 @@ def test_post_links_still_use_the_page_path_not_the_video_path():
 
     post_url = "https://www.youtube.com/post/Ugkxzq0QbgtS1VgHo8hIjZwpiwshZSvd-JtO"
     with (
-        patch("parsehub.parsers.parser.youtube.fetch_video", new=fake_fetch_video),
+        patch("parsehub.parsers.parser.youtube.probe_standard_video", new=fake_fetch_video),
         patch("parsehub.parsers.parser.youtube.fetch_post", new=fake_fetch_post),
     ):
         result = asyncio.run(YtbParse().parse(post_url))
@@ -1044,6 +918,7 @@ def test_post_links_still_use_the_page_path_not_the_video_path():
         "https://youtu.be/dQw4w9WgXcQ",
         "https://www.youtube.com/shorts/hnSeq_P3jAo",
         "https://m.youtube.com/watch?v=dQw4w9WgXcQ",
+        "https://www.youtube.com/live/3JDi959eXcY",
         "https://www.youtube.com/post/Ugkxzq0QbgtS1VgHo8hIjZwpiwshZSvd-JtO",
     ],
 )

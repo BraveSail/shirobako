@@ -6,15 +6,10 @@ arch=${2:?amd64 or arm64 required}
 platform="linux/$arch"
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "$platform"
 
-# Check the concrete bundled downloader (including loader/arch) offline.
+# Check the pinned Python library and absence of a yt-dlp executable offline.
 docker run --rm --network none --platform "$platform" --cap-drop ALL \
-    --security-opt no-new-privileges --entrypoint /usr/local/bin/yt-dlp "$image" \
-    --ignore-config --version
-
-# Exercise the actual Bun helper and locked streaming dependency before promotion.
-docker run --rm --network none --platform "$platform" --cap-drop ALL \
-    --security-opt no-new-privileges --entrypoint bun "$image" \
-    test tools/yt-sabr/sabr-refusal.test.mjs
+    --security-opt no-new-privileges --entrypoint /app/.venv/bin/python "$image" \
+    -c 'import shutil; from yt_dlp import YoutubeDL; from yt_dlp.version import __version__; assert __version__ == "2026.11.23" and not shutil.which("yt-dlp")'
 
 # Keep the network boundary deterministic. The stub accepts the bot's SOCKS5
 # greeting on loopback and holds the connection while Docker runs its probe.
