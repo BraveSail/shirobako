@@ -714,6 +714,7 @@ class TestPlatformUrlMatching(unittest.TestCase):
             Platform.YOUTUBE: [
                 "https://www.youtube.com/watch?v=1h_uc3K4Cpg",
                 "https://www.youtube.com/shorts/1h_uc3K4Cpg",
+                "https://www.youtube.com/live/1h_uc3K4Cpg",
                 "https://youtu.be/1h_uc3K4Cpg",
                 "https://m.youtube.com/watch?v=1h_uc3K4Cpg",
                 "https://music.youtube.com/watch?v=1h_uc3K4Cpg&list=RDMM1h_uc3K4Cpg",
@@ -755,7 +756,6 @@ class TestPlatformUrlMatching(unittest.TestCase):
             "https://www.tiktok.com/share/user/123456",
             "https://www.tiktok.com/qishui/share/video/123456",
             "https://weibo.com/u/1234567890",
-            "https://www.youtube.com/live/1h_uc3K4Cpg",
             "https://www.youtube.com/@example",
         ]
 
