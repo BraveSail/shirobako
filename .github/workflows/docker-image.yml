@@ -57,7 +57,7 @@ jobs:
         run: exit 1
       - name: Test tag promotion rules
         if: matrix.arch == 'amd64'
-        run: python3 -m unittest discover -s test -p test_image_publication.py
+        run: python3 -m unittest discover -s test -p 'test_image_*publication.py'
       - name: Build and start production image
         run: |
           docker buildx build --platform "linux/$ARCH" --provenance=false --load -f Dockerfile.deploy \
@@ -126,3 +126,9 @@ jobs:
           CI_SMOKE_RESULT: ${{ needs.verify.result }}
           RELEASE_TAG: ${{ github.event.release.tag_name }}
         run: python3 scripts/ci/publish_image.py
+      - name: Mirror verified index to the private deployment package
+        if: github.event_name != 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_PACKAGE_ID: ${{ vars.SHIROBAKO_DEPLOY_PACKAGE_ID }}
+        run: python3 scripts/ci/publish_private_image.py
