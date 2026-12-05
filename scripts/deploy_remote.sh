@@ -9,11 +9,6 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-if [[ -f compose.ghcr.yaml ]]; then
-    echo 'Use the existing Compose digest override; refusing a local build on this deployment.' >&2
-    exit 2
-fi
-
 COMPOSE=${COMPOSE:-compose.deploy.yaml}
 SERVICE=${SERVICE:-bot}
 CONTAINER=${CONTAINER:-shirobakobot-bot-1}
