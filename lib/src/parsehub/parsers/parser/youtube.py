@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import re
 import shutil
 from pathlib import Path
 
@@ -372,7 +373,11 @@ class YtbVideoParseResult(VideoParseResult):
                 max_seconds=float(_LIVE_CAPTURE_SECONDS) if self.info.is_live else 0,
             )
         except SabrStreamRefused as e:
-            raise DownloadRefused(str(e)) from e
+            video_id = self.info.video_id
+            source_url = (
+                f"https://www.youtube.com/watch?v={video_id}" if re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id) else None
+            )
+            raise DownloadRefused(str(e), source_url=source_url) from e
         except SabrFetchError as e:
             raise DownloadError(f"SABR 取流失败: {e}") from e
         finally:

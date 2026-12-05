@@ -107,15 +107,17 @@ def _is_final_attestation_refusal(final: dict | None) -> bool:
     if final.get("code") == _ATTESTATION_REFUSED:
         return True
     error = final.get("error")
-    return isinstance(error, str) and bool(re.fullmatch(r"Stream protection attestation rejected after [0-9]+ attempts", error))
+    return isinstance(error, str) and bool(
+        re.fullmatch(r"Stream protection attestation rejected after [0-9]+ attempts", error)
+    )
 
 
 def _is_attestation_rejected(stdout: str, stderr: str) -> bool:
-    """这次失败是不是「attestation 被拒」（⇒ 值得清缓存重生成 token 再试）。"""
+    """Whether legacy helper output indicates a recoverable attestation error."""
     final = _final_tool_record(stdout)
     if final is not None:
         if _is_final_attestation_refusal(final):
-            return True
+            return False
         error = final.get("error")
         return final.get("ok") is False and isinstance(error, str) and (
             error == "Cannot proceed with stream: attestation required"
@@ -330,10 +332,12 @@ async def fetch_sabr_streams(  # noqa: PLR0913 - 素材字段本来就多, 平�
     logger.info(f"SABR 取流: {video_id} (itag 素材 {len(adaptive_formats)} 条, 产物目录 {output_dir})")
     returncode, stdout_text, stderr_text = await _run_tool()
 
-    # The helper exits on refusal before the next attempt is allowed to start.
-    # Keep the existing bounded, per-video recovery here, not in the child.
+    # Only the legacy recoverable errors below can start another helper.
+    # A final refusal is handled once, without touching this video's cache.
     replaced = 0
-    while returncode != 0 and _is_attestation_rejected(stdout_text, stderr_text) and replaced < _MAX_TOKEN_REGENERATIONS:
+    while returncode != 0 and replaced < _MAX_TOKEN_REGENERATIONS and _is_attestation_rejected(
+        stdout_text, stderr_text
+    ):
         cleared = _clear_pot_cache(video_id, cookie)
         if not cleared and replaced == 0:
             # 首次就没有缓存文件可删 ⇒ 说明工具是「新生成也被拒」，照样重试

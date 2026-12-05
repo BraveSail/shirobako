@@ -103,14 +103,14 @@ async def _run_fetch(tmp_path: Path, responses: list[tuple[int, str]], *, cookie
 
 
 class TestAttestationRetry:
-    def test_retries_after_attestation_rejection(self, tmp_path) -> None:
-        """第一次被拒 → 清缓存 → 第二次成功。"""
+    def test_retries_after_recoverable_legacy_error(self, tmp_path) -> None:
+        """旧工具的非终态失败仍可恢复。"""
         ok = _payload_json(tmp_path / "video.mp4", tmp_path / "audio.m4a")
         cleared, result = asyncio.run(
             _run_fetch(
                 tmp_path,
                 [
-                    (1, '{"ok":false,"error":"Stream protection attestation rejected after 10 attempts"}'),
+                    (1, '{"ok":false,"error":"attestation rejected after 10 attempts"}'),
                     (0, ok),
                 ],
             )

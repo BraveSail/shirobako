@@ -23,7 +23,7 @@
 
 - 只删 **`<videoId>.<sha256(cookie)[:8]>.json`** 这一份，不碰目录里其它视频的 token；
 - 只在**真的是 attestation 失败**时触发，别的失败（超时、无流）不重试；
-- 只重试一次，第二次还失败就如实报错（不无限循环）。
+- 保留有上限的旧版可恢复路径；明确的终态拒绝不重试。
 """
 
 from __future__ import annotations
@@ -36,9 +36,14 @@ from parsehub.provider_api import youtube_sabr as ys
 
 
 class TestAttestationDetection:
-    def test_detects_rejected(self) -> None:
-        assert ys._is_attestation_rejected(
+    def test_full_legacy_refusal_is_terminal(self) -> None:
+        assert not ys._is_attestation_rejected(
             '{"ok":false,"error":"Stream protection attestation rejected after 10 attempts"}', ""
+        )
+
+    def test_structured_refusal_is_terminal(self) -> None:
+        assert not ys._is_attestation_rejected(
+            '{"ok":false,"code":"attestation_refused"}', ""
         )
 
     def test_detects_required(self) -> None:

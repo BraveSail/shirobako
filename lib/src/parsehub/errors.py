@@ -20,9 +20,10 @@ class DownloadError(ParseHubError):
 class DownloadRefused(DownloadError):
     """The provider declined this download; do not retry the same request."""
 
-    def __init__(self, reason: str):
+    def __init__(self, reason: str, *, source_url: str | None = None):
         super().__init__(reason)
         self.reason = reason
+        self.source_url = source_url
 
 
 class DeleteError(ParseHubError):

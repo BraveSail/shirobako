@@ -111,6 +111,11 @@ def _error_notice(_t: PreLocaleSelector, stage: str, error: Exception) -> InputR
     blocks: list[InputRichBlock] = [notice_label(_t(f"{stage}错误:"))]
     if detail := (error.reason if isinstance(error, DownloadRefused) else str(error)):
         blocks.append(InputRichBlockPreformatted(detail))
+    if isinstance(error, DownloadRefused) and error.source_url:
+        blocks.extend([
+            InputRichBlockDivider(),
+            InputRichBlockFooter(RichTextUrl(_t("查看原视频"), error.source_url)),
+        ])
     if bs.demo_mode:
         # Strip the fixed formatting of the existing translation key, not the error string.
         feedback = _t("\n\n<b>问题反馈: @MisakaSisters</b>").strip().removeprefix("<b>").removesuffix("</b>")
