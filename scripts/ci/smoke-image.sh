@@ -6,6 +6,11 @@ arch=${2:?amd64 or arm64 required}
 platform="linux/$arch"
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "$platform"
 
+# Check the concrete bundled downloader (including loader/arch) offline.
+docker run --rm --network none --platform "$platform" --cap-drop ALL \
+    --security-opt no-new-privileges --entrypoint /usr/local/bin/yt-dlp "$image" \
+    --ignore-config --version
+
 # Exercise the actual Bun helper and locked streaming dependency before promotion.
 docker run --rm --network none --platform "$platform" --cap-drop ALL \
     --security-opt no-new-privileges --entrypoint bun "$image" \

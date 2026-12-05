@@ -37,7 +37,9 @@ def setup_logging(debug: bool = False) -> None:
     logger.remove()
 
     level = "DEBUG" if debug else "INFO"
-    logger.add(sys.stderr, level=level, format=formatter)
+    # Keep stack traces, but never include local variable values (sessions,
+    # proxy credentials, etc.) in either of the bot's sinks.
+    logger.add(sys.stderr, level=level, format=formatter, diagnose=False)
 
     logger.add(
         "logs/bot.log",
@@ -45,6 +47,7 @@ def setup_logging(debug: bool = False) -> None:
         level="INFO",
         format=formatter,
         enqueue=True,
+        diagnose=False,
     )
 
     if debug:

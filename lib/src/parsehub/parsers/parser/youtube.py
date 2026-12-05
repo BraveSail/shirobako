@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import os
 import re
 import shutil
 from pathlib import Path
@@ -39,6 +40,7 @@ from ...provider_api.youtube_sabr import (
     SabrStreamRefused,
     fetch_sabr_streams,
 )
+from ...provider_api.youtube_standard_vod import download_standard_vod
 from ...provider_api.youtube_video import (
     DEFAULT_MAX_HEIGHT,
     SelectedStreams,
@@ -283,6 +285,16 @@ class YtbVideoParseResult(VideoParseResult):
         headers = {**self._download_headers(), **(headers or {})}
         # SABR: 高清流没有明文直链, 走 bun 工具拉流（不经过直链下载器）
         if self.info.sabr is not None:
+            # Choose the standard VOD backend before opening any stream; a
+            # refusal from either backend is terminal, not a fallback trigger.
+            if (client := os.environ.get("PARSEHUB_YOUTUBE_YTDLP")) and not self.info.is_live:
+                media = await download_standard_vod(
+                    client, self.info.video_id, output_dir=Path(output_dir),
+                    expected_duration=self.selected.duration, cookie=self.cookie, proxy=proxy,
+                )
+                if callback:
+                    await callback(100, 100, "bytes", *callback_args, **(callback_kwargs or {}))
+                return DownloadResult(media, output_dir)
             return await self._download_via_sabr(
                 output_dir=Path(output_dir),
                 callback=callback,
