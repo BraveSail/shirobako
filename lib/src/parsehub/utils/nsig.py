@@ -1,4 +1,4 @@
-"""YouTube 的 ``n`` 签名（n-sig）解算 —— 走 ``yt-dlp-ejs`` 的 JS 求解器 + node。
+"""YouTube 的 ``n`` 签名（n-sig）解算 —— 使用固定版本的上游 EJS JS 求解器。
 
 ## 为什么需要它
 
@@ -18,8 +18,7 @@ YouTube 的媒体直链形如
 
 ## 机制与依赖
 
-- 求解器是**纯 JS**（``yt-dlp-ejs`` 包，Unlicense），由 ``lib.min.js`` + ``core.min.js`` 两段组成；
-  后者内含 meriyah（JS 解析器），所以**在任意 JS 引擎里自包含可跑**。
+- 求解器是随 parsehub 打包的两段自包含上游 JS（来源见 ``_ejs/SOURCE.md``）。
 - **要有 JS 运行时**：本模块**优先用 ``bun``、回退 ``node``**（与上游 yt-dlp 同款做法：
   stdin 喂脚本、stdout 收 JSON）。两者实测解出的 n **逐字符一致**，bun 冷启动更快
   （0.9s vs 1.2s）且是**单个静态二进制**（84MB，无需包管理器/权限参数）。
@@ -36,16 +35,15 @@ import re
 import shutil
 import subprocess
 import time
+from functools import lru_cache
 from html.parser import HTMLParser
+from importlib.resources import files
 from typing import Any
 from urllib.parse import urlsplit
 
 from loguru import logger
 
 logger = logger.bind(name="NSig")
-
-#: 求解器脚本加载失败时的提示（``yt-dlp-ejs`` 是必装依赖，缺了说明装错了）
-_MISSING_EJS_HINT = "缺少依赖 yt-dlp-ejs —— 它是纯 JS 求解器包（pip install yt-dlp-ejs）"
 
 #: JS 运行时候选，**按优先级排列**（实测两者解出的 n 完全一致）。
 #:
@@ -74,21 +72,20 @@ def node_available() -> bool:
     return bool(find_runtime())
 
 
+@lru_cache(maxsize=1)
 def _load_scripts() -> tuple[str, str]:
-    """取求解器的两段 JS（lib + core）。缺依赖时抛 RuntimeError。"""
-    try:
-        from yt_dlp_ejs.yt import solver  # type: ignore[import-untyped]
-    except ImportError as exc:  # pragma: no cover - 依赖缺失属环境问题
-        raise RuntimeError(_MISSING_EJS_HINT) from exc
-    return solver.lib(), solver.core()
+    bundle = files("parsehub").joinpath("utils", "_ejs")
+    return (
+        bundle.joinpath("yt.solver.lib.min.js").read_text(encoding="utf-8"),
+        bundle.joinpath("yt.solver.core.min.js").read_text(encoding="utf-8"),
+    )
 
 
 def _build_stdin(player_js: str, challenges: list[str]) -> str:
     """拼出喂给 node 的脚本（形态与上游 yt-dlp 的 ``_construct_stdin`` 一致）。
 
-    上半段把 ``lib`` 挂到 globalThis（core 依赖它），下半段调用 ``jsc(...)`` 并把
-    结果打成一行 JSON。**必须 ``output_preprocessed: True``** —— 否则每次都要重新
-    解析 3MB 播放器 JS（我们把 preprocessed 的播放器存下来复用）。
+    上游 CI 的 IIFE 以对象导出 ``lib.lib`` 与 ``jsc.default``；
+    同时接受旧版扁平 ``lib`` 和可调用的 ``jsc``。
     """
     lib, core = _load_scripts()
     payload: dict[str, Any] = {
@@ -99,9 +96,18 @@ def _build_stdin(player_js: str, challenges: list[str]) -> str:
     }
     return (
         f"{lib}\n"
-        "Object.assign(globalThis, lib);\n"
+        "const ejsLib = lib.lib ?? lib;\n"
+        "Object.assign(globalThis, ejsLib);\n"
+        "const solveEjs = (() => {\n"
+        # The bundle expects two modules. Do not resolve from ambient node_modules.
+        "const require = (name) => {\n"
+        "  if (name === 'meriyah' || name === 'astring') return ejsLib[name];\n"
+        "  throw new Error('Unexpected EJS dependency: ' + name);\n"
+        "};\n"
         f"{core}\n"
-        f"console.log(JSON.stringify(jsc({json.dumps(payload)})));\n"
+        "return jsc.default ?? jsc;\n"
+        "})();\n"
+        f"console.log(JSON.stringify(solveEjs({json.dumps(payload)})));\n"
     )
 
 
@@ -125,7 +131,7 @@ def solve_n(player_js: str, challenges: list[str]) -> dict[str, str]:
             [runtime, "-"],
             input=_build_stdin(player_js, challenges),
             capture_output=True,
-            text=True,
+            encoding="utf-8",
             timeout=_TIMEOUT,
             check=False,
         )
@@ -134,7 +140,8 @@ def solve_n(player_js: str, challenges: list[str]) -> dict[str, str]:
         return {}
 
     if proc.returncode != 0:
-        logger.warning(f"n-sig 解算退出码 {proc.returncode}: {proc.stderr[-300:]}")
+        # JS runtimes can print the entire source line, including the challenge.
+        logger.warning(f"n-sig 解算退出码 {proc.returncode}")
         return {}
 
     return _parse_output(proc.stdout, challenges)

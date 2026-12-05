@@ -198,7 +198,7 @@ def test_find_runtime_prefers_bun(monkeypatch):
 
 
 def test_scripts_are_available_from_the_package():
-    """``yt-dlp-ejs`` 必须装得上（它是纯 JS 求解器包）。"""
+    """The self-contained EJS scripts are included in the parsehub package."""
     lib, core = nsig._load_scripts()  # noqa: SLF001
     assert len(lib) > 100_000, "lib 段应含 meriyah 解析器（~150KB）"
     assert "jsc" in core or "function" in core
