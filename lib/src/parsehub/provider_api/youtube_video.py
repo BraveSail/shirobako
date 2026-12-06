@@ -241,6 +241,8 @@ class YoutubeVideo:
     ``Infinity`` 跑长连接，而直播的服务端**永不结束** —— 会一直挂着直到流水线
     超时（用户报「卡在下载中」）。所以解析阶段就要识别并明确拒绝下载。"""
     source_description: str | None = None
+    is_upcoming: bool = False
+    scheduled_at: datetime | None = None
 
     @property
     def author_url(self) -> str:

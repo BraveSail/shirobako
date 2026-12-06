@@ -1,6 +1,7 @@
 """The bot's cancellable worker. Calls yt_dlp as a library, not its CLI."""
 import json
 import sys
+from time import monotonic_ns
 from typing import Any
 
 from yt_dlp import YoutubeDL
@@ -11,7 +12,7 @@ from ..errors import ParseError
 from .youtube_native import LIVE_FORMAT, VIDEO_ID, VOD_FORMAT, LibraryLog, _probe, add_session, library_options
 
 
-def download(payload: dict[str, Any]) -> str:
+def download(payload: dict[str, Any], *, timing: dict[str, float] | None = None) -> str:
     video_id = payload["id"]
     seconds = payload["live_seconds"]
     if not isinstance(video_id, str) or not VIDEO_ID.fullmatch(video_id) or seconds not in (0, 15):
@@ -39,10 +40,22 @@ def download(payload: dict[str, Any]) -> str:
     }
     if seconds:
         options["download_ranges"] = download_range_func([], [(0, seconds)])
+    setup_start = monotonic_ns()
     try:
         with YoutubeDL(options) as ydl:
             add_session(ydl, payload.get("cookie"))
-            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
+            if timing is not None:
+                from .youtube_probe import install_timed_extractor
+
+                install_timed_extractor(ydl, timing, defer_formats=False, log=log)
+            extract_start = monotonic_ns()
+            if timing is not None:
+                timing["library_setup_ms"] = (extract_start - setup_start) / 1_000_000
+            try:
+                info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=True)
+            finally:
+                if timing is not None:
+                    timing["extract_call_ms"] = (monotonic_ns() - extract_start) / 1_000_000
     except (YtDlpError, ValueError, OSError):
         info = None
     if mismatch:
@@ -53,16 +66,32 @@ def download(payload: dict[str, Any]) -> str:
 
 
 def main() -> int:
+    # Parent and worker share the monotonic clock on supported Python/OS versions.
+    # This includes interpreter/package import, not merely the OS spawn syscall.
+    started = monotonic_ns()
+    timing: dict[str, float] = {}
+    operation_started = started
+    reply: dict[str, Any]
     try:
         payload = json.loads(sys.stdin.buffer.read(64 * 1024 + 1))
+        if not isinstance(payload, dict):
+            raise ValueError("invalid worker input")
+        dispatch = payload.get("_dispatch_ns")
+        if type(dispatch) is int and 0 < dispatch <= started:
+            timing["worker_start_ms"] = (started - dispatch) / 1_000_000
+        operation_started = monotonic_ns()
         if payload["action"] == "probe" and VIDEO_ID.fullmatch(payload["id"]):
-            reply = {"kind": "ok", "metadata": _probe(payload["id"], payload.get("cookie"), payload.get("proxy"))}
+            reply = {"kind": "ok", "metadata": _probe(
+                payload["id"], payload.get("cookie"), payload.get("proxy"), timing=timing)}
         elif payload["action"] == "download":
-            reply = {"kind": download(payload)}
+            reply = {"kind": download(payload, timing=timing)}
         else:
             reply = {"kind": "unavailable"}
     except (TypeError, KeyError, ValueError, OSError, YtDlpError, ParseError):
         reply = {"kind": "unavailable"}
+    timing["operation_ms"] = (monotonic_ns() - operation_started) / 1_000_000
+    timing["worker_total_ms"] = (monotonic_ns() - started) / 1_000_000
+    reply["timing"] = timing
     print(json.dumps(reply), flush=True)
     return int(reply["kind"] != "ok")
 

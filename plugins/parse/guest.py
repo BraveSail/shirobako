@@ -299,6 +299,14 @@ async def _answer(
     # ③ 首帧 = 解析到的文字排版 (页脚「下载中」), answer 出去并拿到句柄。
     # 带 ``#t`` 时先译成目标语言再发首帧，且流水线里的进度编辑全程复用译文，不闪回原文。
     display_result = await translate_for_display(parse_result, raw_url, locale) if translate else parse_result
+    if getattr(parse_result, "is_upcoming", False):
+        title, description = _result_metadata(display_result)
+        blocks = build_delivery_blocks(
+            display_result, config=config, lang=locale, view_label=_t("查看"),
+            hide_content=spoiler_tag, raw_url=raw_url,
+        )
+        await _deliver(cli, guest_query_id, None, title=title, description=description, media=None, blocks=blocks)
+        return True
     mid = await _send_first_frame(
         cli,
         guest_query_id,

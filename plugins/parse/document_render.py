@@ -4,7 +4,9 @@ from __future__ import annotations
 from collections import defaultdict
 from collections.abc import Callable, Sequence
 from copy import copy
+from datetime import UTC, datetime
 from itertools import groupby
+from math import ceil
 from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -342,6 +344,34 @@ def _tags(result, platform: Platform | None) -> InputRichBlockParagraph | None:
     return InputRichBlockParagraph(inline) if inline else None
 
 
+
+def _upcoming(result, lang: str) -> InputRichBlockParagraph | None:
+    if not getattr(result, "is_upcoming", False):
+        return None
+    _t = t_[lang] if lang else t_
+    parts: list[str | RichText] = [RichTextBold(_t("尚未开播"))]
+    scheduled = getattr(result, "scheduled_at", None)
+    if scheduled is None:
+        parts.extend(("\n", _t("预计开播时间未公布")))
+        return InputRichBlockParagraph(parts)
+    try:
+        local = scheduled.astimezone(ZoneInfo(_METADATA_TIMEZONE))
+    except ZoneInfoNotFoundError:
+        local = scheduled
+    parts.extend(("\n", _t("预计开播"), ": ", RichTextDateTime(f"{local:%Y-%m-%d %H:%M %z}", scheduled, "Dt")))
+    remaining = (scheduled - datetime.now(UTC)).total_seconds()
+    if remaining > 0:
+        days, minutes = divmod(ceil(remaining / 60), 24 * 60)
+        hours, minutes = divmod(minutes, 60)
+        fallback = f"{days}d {hours:02}h {minutes:02}m"
+        if not lang or lang.startswith("zh"):
+            fallback = f"{days}天 {hours}小时 {minutes}分钟"
+        parts.extend(("\n", _t("距开播"), ": ", RichTextDateTime(fallback, scheduled, "r")))
+    else:
+        parts.extend(("\n", _t("预计时间已到，等待开播")))
+    return InputRichBlockParagraph(parts)
+
+
 def _footer(result, raw_url: str, platform: Platform | None, *, lang: str, view_label: str,
             progress: str, hide_source: bool) -> InputRichBlockFooter | None:
     _t = t_[lang] if lang else t_
@@ -528,6 +558,8 @@ def build_document_blocks(
     author = _byline(result, document.topic, lang)
     if author:
         blocks.append(author)
+    if upcoming := _upcoming(result, lang):
+        blocks.append(upcoming)
     banner = _gallery(banners)
     if hide_content:
         if banner or content:

@@ -88,6 +88,7 @@ class YtbParse(BaseParser):
         upload_date = str(meta.get("upload_date") or "")
         if len(upload_date) == 8 and upload_date.isascii() and upload_date.isdecimal():
             upload_date = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
+        upcoming = meta.get("live_status") == "is_upcoming"
         info = YoutubeVideo(
             video_id=video_id,
             title=str(meta.get("title") or ""),
@@ -97,9 +98,13 @@ class YtbParse(BaseParser):
             thumbnail=str(meta.get("thumbnail") or ""),
             duration=to_int(meta.get("duration")) or 0,
             is_live=meta.get("live_status") == "is_live",
+            is_upcoming=upcoming,
+            scheduled_at=to_datetime(meta.get("release_timestamp")) if upcoming else None,
             view_count=to_int(meta.get("view_count")),
             metadata=VideoMetadata(
-                published_at=to_datetime(meta.get("release_timestamp") or meta.get("timestamp") or upload_date),
+                published_at=to_datetime(
+                    (None if upcoming else meta.get("release_timestamp")) or meta.get("timestamp") or upload_date
+                ),
                 like_count=to_int(meta.get("like_count")),
                 author_handle=uploader.removeprefix("@") if uploader.startswith("@") else "",
                 author_url=str(meta.get("uploader_url") or meta.get("channel_url") or ""),
@@ -218,7 +223,10 @@ class YtbVideoParseResult(VideoParseResult):
     def __init__(self, *, info: YoutubeVideo, selected: SelectedStreams, cookie: str | None = None):
         self.info = info
         self.selected = selected
-        self.cookie = cookie
+        self.cookie = None if info.is_upcoming else cookie
+        self.is_upcoming = info.is_upcoming
+        self.scheduled_at = info.scheduled_at
+        self.thumbnail_url = info.thumbnail
         """Use the same private session for lookup and native media download."""
         super().__init__(
             title=info.title,
@@ -230,7 +238,7 @@ class YtbVideoParseResult(VideoParseResult):
             published_at=info.metadata.published_at,
             like_count=info.metadata.like_count,
             view_count=info.view_count,
-            video=VideoRef(
+            video=None if info.is_upcoming else VideoRef(
                 url=selected.video_url,
                 thumb_url=info.thumbnail,
                 width=selected.width,
@@ -239,6 +247,13 @@ class YtbVideoParseResult(VideoParseResult):
                 ext=selected.ext,
             ),
         )
+
+    def to_dict(self) -> dict:
+        data = super().to_dict()
+        if self.is_upcoming:
+            data.update(is_upcoming=True, scheduled_at=self.scheduled_at.isoformat() if self.scheduled_at else None,
+                        thumbnail_url=self.thumbnail_url)
+        return data
 
     async def _do_download(
         self,
@@ -251,6 +266,8 @@ class YtbVideoParseResult(VideoParseResult):
         headers: dict | None = None,
         connections: int = 4,
     ) -> DownloadResult:
+        if self.is_upcoming:
+            return DownloadResult([], output_dir)
         media = await download_standard_video(
             self.info.video_id, output_dir=Path(output_dir), expected_duration=self.info.duration,
             live_seconds=_LIVE_CAPTURE_SECONDS if self.info.is_live else 0, cookie=self.cookie, proxy=proxy,

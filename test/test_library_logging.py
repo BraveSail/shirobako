@@ -94,13 +94,15 @@ def test_enabling_library_diagnostics_surfaces_the_download_warning():
     assert "Referer" in joined, joined              # 请求头 (证明 Referer 带上了)
 
 
-def test_only_the_download_modules_are_enabled():
+def test_only_the_diagnostic_modules_are_enabled():
     """只放开下载相关模块 —— **不要**图省事放开整个 `parsehub`。
 
     (这里断言白名单本身而不是"其它模块确实静默": 后者要求从那些模块的帧里发日志,
     而在测试里只能从测试帧发 —— loguru 按调用帧取模块名, 那样测不出真状态。)
     """
-    assert bot_log._DIAGNOSTIC_MODULES == ("parsehub.utils.downloader", "parsehub.utils.http")
+    assert bot_log._DIAGNOSTIC_MODULES == (
+        "parsehub.utils.downloader", "parsehub.utils.http", "parsehub.provider_api.youtube_native",
+    )
 
 
 def test_debug_lines_stay_out_of_an_info_sink():

@@ -139,6 +139,8 @@ def inline_cover_url(parse_result: AnyParseResult) -> str:
     视频/动图用平台的缩略图, 图片用它自己的地址 —— 这正是老模式的做法:
     消息里先出现封面, 选中后处理完再换成真正的媒体。
     """
+    if getattr(parse_result, "is_upcoming", False):
+        return str(getattr(parse_result, "thumbnail_url", "") or "")
     for ref in to_list(parse_result.media):
         thumb = getattr(ref, "thumb_url", None)
         if isinstance(ref, VideoRef | AniRef) and thumb:
@@ -421,7 +423,8 @@ async def inline_result_download(cli: Client, chosen_result: ChosenInlineResult)
         # ``#t`` 已在 ParsePipeline 的 prepare_display 阶段完成翻译（命中译文缓存，
         # 下载/处理/上传全程保持译文，不会闪回原语言；缓存写 orig_parse_result 原文）。
         parse_result = result.display_result or orig_parse_result
-        await reporter.report_result(parse_result, _t("上 传 中..."))
+        if not getattr(parse_result, "is_upcoming", False):
+            await reporter.report_result(parse_result, _t("上 传 中..."))
         try:
             media_refs = to_list(parse_result.media)
             video_thumbs = (

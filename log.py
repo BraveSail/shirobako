@@ -61,7 +61,9 @@ def setup_logging(debug: bool = False) -> None:
 #:
 #: 只常开**下载相关**模块: 那是一类"用户看到失败、日志里却什么都没有"的问题面;
 #: 其余模块保持静默。级别仍由 sink 决定 (INFO), 所以这些模块的 debug 不会刷屏。
-_DIAGNOSTIC_MODULES = ("parsehub.utils.downloader", "parsehub.utils.http")
+_DIAGNOSTIC_MODULES = (
+    "parsehub.utils.downloader", "parsehub.utils.http", "parsehub.provider_api.youtube_native",
+)
 
 
 def enable_library_diagnostics() -> None:

@@ -12,8 +12,10 @@ from http.cookiejar import Cookie
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic_ns
 from typing import Any
 
+from loguru import logger
 from yt_dlp import YoutubeDL
 from yt_dlp.globals import plugin_dirs
 
@@ -76,19 +78,46 @@ def add_session(ydl: YoutubeDL, cookie: str | None) -> None:
                                        True, True, None, True, None, None, {}, False))
 
 
-def _probe(video_id: str, cookie: str | None, proxy: str | None) -> dict[str, Any]:
+def _probe(
+    video_id: str, cookie: str | None, proxy: str | None, *, timing: dict[str, float] | None = None,
+    defer_formats: bool = True,
+) -> dict[str, Any]:
+    setup_start = monotonic_ns()
     log = LibraryLog()
     with YoutubeDL(library_options(proxy, log) | {"ignore_no_formats_error": True}) as ydl:
+        # library_options disables external plugin discovery before importing the extractor.
+        from .youtube_probe import install_timed_extractor
+
         add_session(ydl, cookie)
-        info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+        ie = install_timed_extractor(ydl, timing if timing is not None else {}, defer_formats=defer_formats, log=log)
+        extract_start = monotonic_ns()
+        if timing is not None:
+            timing["library_setup_ms"] = (extract_start - setup_start) / 1_000_000
+        try:
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={video_id}", download=False)
+        finally:
+            if timing is not None:
+                timing["extract_call_ms"] = (monotonic_ns() - extract_start) / 1_000_000
     if not info or info.get("id") != video_id:
         raise ParseError("YouTube 没有返回该视频的元数据。")
-    if info.get("live_status") == "is_upcoming":
-        raise ParseError("YouTube 直播尚未开始。")
-    if not info.get("formats"):
+    upcoming = info.get("live_status") == "is_upcoming"
+    deferred = ie is not None and ie.deferred_id == video_id
+    if upcoming:
+        if not info.get("title") or ie is None or ie.upcoming_id != video_id:
+            raise ParseError("YouTube 未返回可确认的预定直播信息。")
+    elif deferred:
+        if not info.get("title") or info.get("live_status") not in ("not_live", "was_live", "is_live"):
+            raise ParseError("YouTube 未返回完整的视频元数据。")
+        if info.get("live_status") != "is_live" and not (info.get("duration") or 0) > 0:
+            raise ParseError("YouTube 未返回视频时长。")
+    elif not info.get("formats"):
         raise ParseError("YouTube 未向当前会话提供可用媒体。")
     # Do not put signed URLs, session headers, or proofs in the bot's cache.
-    return {key: info.get(key) for key in _META}
+    metadata = {key: info.get(key) for key in _META}
+    if deferred or upcoming:
+        # No selected media yet; do not confuse storyboard dimensions with video dimensions.
+        metadata.update(width=None, height=None)
+    return metadata
 
 
 async def probe_standard_video(video_id: str, *, cookie: str | None, proxy: str | None) -> dict[str, Any]:
@@ -144,17 +173,44 @@ async def _worker(folder: Path, timeout: int, **request: Any) -> dict[str, Any]:
     }}
     home = str(folder)
     env.update(HOME=home, XDG_CACHE_HOME=home, XDG_CONFIG_HOME=home)
-    code, out, _ = await _run(
-        sys.executable, "-B", "-m", "parsehub.provider_api.youtube_native_worker",
-        cwd=folder, timeout=timeout, env=env, data=json.dumps(request).encode(),
-    )
+    start = monotonic_ns()
+    request["_dispatch_ns"] = start
+    outcome = "interrupted"
+    timing: Any = {}
     try:
-        result = json.loads(out)
-    except ValueError:
-        return {}
-    if not isinstance(result, dict) or (code and result.get("kind") == "ok"):
-        return {}
-    return result
+        code, out, _ = await _run(
+            sys.executable, "-B", "-m", "parsehub.provider_api.youtube_native_worker",
+            cwd=folder, timeout=timeout, env=env, data=json.dumps(request).encode(),
+        )
+        outcome = "invalid_reply"
+        try:
+            result = json.loads(out)
+        except ValueError:
+            return {}
+        if not isinstance(result, dict) or (code and result.get("kind") == "ok"):
+            return {}
+        timing = result.pop("timing", {})
+        kind = result.get("kind")
+        if kind in ("ok", "not-live", "unavailable"):
+            outcome = kind
+        return result
+    finally:
+        # Fixed names and finite numbers only: never log raw worker stderr, payload,
+        # player responses, JS challenges, media URLs or credentials.
+        fields = []
+        if isinstance(timing, dict):
+            for key in ("worker_start_ms", "worker_total_ms", "operation_ms", "library_setup_ms", "extract_call_ms",
+                        "initial_ms", "webpage_ms", "initial_data_ms", "player_ms", "formats_ms", "ejs_ms",
+                        "manifest_ms", "deferred"):
+                value = timing.get(key)
+                if type(value) in (int, float) and 0 <= value <= 1_000_000:
+                    fields.append(f"{key}={value:.3f}".rstrip("0").rstrip("."))
+        action = request.get("action")
+        logger.bind(name="YouTube").info(
+            "youtube_worker_timing action={} outcome={} parent_ms={:.3f} {}",
+            action if action in ("probe", "download") else "unknown", outcome,
+            (monotonic_ns() - start) / 1_000_000, " ".join(fields),
+        )
 
 
 def _check_tracks(out: bytes, target: int, *, live: bool) -> tuple[int, int, int]:

@@ -3,6 +3,7 @@ import shutil
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from time import monotonic_ns
 from types import TracebackType
 from typing import Any, Protocol
 
@@ -209,6 +210,7 @@ class ParsePipeline:
     async def _execute(self) -> PipelineResult | None:
         """实际执行流水线逻辑"""
         logger.debug(f"流水线启动: url={self._url}, has_cached_result={self._parse_result is not None}")
+        started = monotonic_ns()
         ps = ParseService()
         # ── 1. 解析 ──
         if self._parse_result:
@@ -224,12 +226,18 @@ class ParsePipeline:
             if parse_result is None:
                 return None
 
+        parsed = monotonic_ns()
         display_result = parse_result
         if self._prepare_display is not None:
             try:
                 display_result = await self._prepare_display(parse_result)
             except Exception as e:  # noqa: BLE001 - 展示层变换（如 #t 翻译）失败不该阻断下载
                 logger.warning(f"prepare_display 失败, 进度与展示沿用原文: url={self._raw_url} err={e}")
+
+        prepared = monotonic_ns()
+        if getattr(parse_result, "is_upcoming", False):
+            logger.info("youtube_upcoming_metadata_only")
+            return PipelineResult(parse_result=parse_result, display_result=display_result)
 
         if should_skip_richtext_download(parse_result, richtext_skip_download=self._richtext_skip_download):
             logger.debug("富文本跳过下载")
@@ -252,9 +260,20 @@ class ParsePipeline:
 
         # ── 2. 下载 ──
         # 已有解析结果 -> 用**完整排版**更新: 正文/标题/标签立刻可见, 只差媒体
+        report_started = monotonic_ns()
         await self._reporter.report_result(display_result, self._t("下 载 中..."))
+        report_returned = monotonic_ns()
         logger.info(f"开始下载: media_count={len(to_list(parse_result.media))}, url={self._url}")
         p = ps.parser.get_platform(self._url)
+        if p is not None and p.id == "youtube":
+            # Reporter return may mean a deduplicated/disabled update, not Telegram delivery.
+            logger.info(
+                "youtube_first_report_timing cached={} parse_ms={:.3f} prepare_ms={:.3f} "
+                "pre_report_ms={:.3f} report_ms={:.3f} total_ms={:.3f}",
+                bool(self._parse_result), (parsed - started) / 1_000_000,
+                (prepared - parsed) / 1_000_000, (report_started - started) / 1_000_000,
+                (report_returned - report_started) / 1_000_000, (report_returned - started) / 1_000_000,
+            )
         progress_cb = PipelineProgressCallback(self._reporter, _t=self._t)
 
         async def fn() -> DownloadResult:
