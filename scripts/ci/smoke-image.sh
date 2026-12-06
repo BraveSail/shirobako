@@ -11,11 +11,12 @@ docker run --rm --network none --platform "$platform" --cap-drop ALL \
     --security-opt no-new-privileges --entrypoint /app/.venv/bin/python "$image" \
     -c 'import shutil; from yt_dlp import YoutubeDL; from yt_dlp.version import __version__; assert __version__ == "2026.11.23" and not shutil.which("yt-dlp")'
 
-# Start the packaged browser on both architectures and open all four isolated tabs offline.
+# Start the browser through the bot's uvloop and drop privileges before opening its four tabs.
 docker run --rm --network none --platform "$platform" --cap-drop ALL \
-    --security-opt no-new-privileges --user 65534:65534 \
-    -e XDG_CONFIG_HOME=/tmp -e XDG_CACHE_HOME=/tmp --entrypoint /app/.venv/bin/python "$image" \
-    -c 'import asyncio; from scripts.cookie_refresh_browser import SITES, _run; seeds = dict.fromkeys(SITES, {}); assert asyncio.run(_run(seeds)) == seeds'
+    --cap-add CHOWN --cap-add SETUID --cap-add SETGID --security-opt no-new-privileges \
+    -e API_ID=12345 -e API_HASH=00000000000000000000000000000000 -e BOT_TOKEN=12345:offline \
+    --entrypoint /app/.venv/bin/python "$image" \
+    -c 'import uvloop; from scripts.cookie_refresh_browser import SITES; from services.cookie_refresh import _browser; seeds = dict.fromkeys(SITES, {}); assert uvloop.run(_browser(seeds)) == seeds'
 
 # Keep the network boundary deterministic. The stub accepts the bot's SOCKS5
 # greeting on loopback and holds the connection while Docker runs its probe.
