@@ -1,6 +1,8 @@
 import asyncio
 import json
+import shutil
 import stat
+import subprocess
 from unittest.mock import AsyncMock
 
 import yaml
@@ -87,3 +89,23 @@ def test_session_gates_reject_login_pages_changed_accounts_and_missing_long_term
     assert browser.is_site_page("threads", "https://www.threads.com/")
     assert not browser.accepts_update("youtube", YOUTUBE, {k: v for k, v in YOUTUBE.items() if k != "SID"})
     assert not browser.accepts_update("facebook", FACEBOOK, FACEBOOK | {"c_user": "99"})
+
+
+def test_instagram_viewer_uses_provider_identity():
+    runtime = shutil.which("node") or shutil.which("bun")
+    assert runtime
+    subprocess.run([
+        runtime, "-e",
+        """
+        globalThis.document = { querySelectorAll: () => [] };
+        globalThis.window = {
+            require(name) {
+                if (name === 'CurrentUserInitialData') return { USER_ID: '0' };
+                if (name === 'PolarisViewer') return { id: '12' };
+                throw new Error('unknown module');
+            },
+        };
+        const verify = (""" + browser._META_VIEWER + """);
+        if (!verify('12') || verify('34')) process.exit(1);
+        """,
+    ], check=True, timeout=10)
