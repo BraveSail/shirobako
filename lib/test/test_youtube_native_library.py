@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from parsehub.parsers.parser import youtube
+from parsehub.provider_api import youtube_native
 from parsehub.provider_api.youtube_video import SabrSource, SelectedStreams, YoutubeVideo
 from parsehub.types import VideoFile
 from parsehub.utils.helpers import SecretCookie
@@ -16,6 +17,55 @@ WATCH = 'https://www.youtube.com/watch?v=' + VIDEO
 
 def test_runtime_parser_has_no_sabr_download_method():
     assert not hasattr(youtube.YtbVideoParseResult, '_download_via_sabr')
+
+
+@pytest.mark.parametrize("live", [False, True])
+def test_download_reports_real_bytes_before_worker_finishes(monkeypatch, tmp_path, live):
+    async def scenario():
+        updates = asyncio.Queue()
+        reported = []
+
+        async def report(current, total, unit, marker, *, live_mode):
+            assert marker == "callback arg" and live_mode == live and unit == "bytes"
+            reported.append((current, total))
+            updates.put_nowait((current, total))
+
+        async def worker(folder, timeout, **request):
+            assert request["report_size"] and request["live_seconds"] == (15 if live else 0)
+            video = folder / ("capture.mp4.part" if live else "capture.f399.mp4.part")
+            if not live:
+                (folder / youtube_native.DOWNLOAD_SIZE_FILE).write_text("1000")
+                (folder / "capture.f399.mp4.part-Frag2").write_bytes(b"x" * 900)
+            video.write_bytes(b"x" * 230)
+            assert await asyncio.wait_for(updates.get(), 2) == (230, 0 if live else 1000)
+            if live:
+                video.write_bytes(b"x" * 470)
+            else:
+                video.rename(folder / "capture.f399.mp4")
+                (folder / "capture.f140.m4a.part").write_bytes(b"x" * 240)
+            assert await asyncio.wait_for(updates.get(), 2) == (470, 0 if live else 1000)
+            for path in folder.glob("capture.*"):
+                path.unlink()
+            (folder / "capture.mp4").write_bytes(b"x" * 1000)
+            return {"kind": "ok"}
+
+        monkeypatch.setattr(youtube_native, "_worker", worker)
+        monkeypatch.setattr(youtube_native, "_PROGRESS_INTERVAL", 0.01)
+        monkeypatch.setattr(youtube_native.shutil, "which", lambda _name: "/fixture/ffprobe")
+        monkeypatch.setattr(youtube_native, "_run", AsyncMock(return_value=(0, b"fixture", b"")))
+        monkeypatch.setattr(youtube_native, "_check_tracks", lambda *_a, **_kw: (1920, 1080, 15))
+        result = youtube.YtbVideoParseResult(
+            info=YoutubeVideo(video_id=VIDEO, title="fixture", duration=15, is_live=live),
+            selected=SelectedStreams(WATCH, None, 1920, 1080, 15),
+        )
+        download = await result._do_download(
+            output_dir=tmp_path, callback=report, callback_args=("callback arg",),
+            callback_kwargs={"live_mode": live},
+        )
+        assert Path(download.media.path).stat().st_size == 1000
+        assert reported == [(230, 0 if live else 1000), (470, 0 if live else 1000), (1000, 1000)]
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize('live', [False, True])
@@ -35,7 +85,7 @@ def test_routes_both_video_modes_to_the_library(monkeypatch, tmp_path, live):
     got = asyncio.run(result._do_download(output_dir=tmp_path, proxy='http://127.0.0.1:8080'))
     assert Path(got.media.path) == dest
     native.assert_awaited_once_with(VIDEO,output_dir=tmp_path,expected_duration=value.duration,
-        live_seconds=15 if live else 0,cookie='LOGIN_INFO=fixture-only',proxy='http://127.0.0.1:8080')
+        live_seconds=15 if live else 0,cookie='LOGIN_INFO=fixture-only',proxy='http://127.0.0.1:8080',progress=None)
 
 
 def test_parser_uses_library_metadata_and_does_not_publish_signed_urls(monkeypatch):

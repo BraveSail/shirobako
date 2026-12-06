@@ -1,15 +1,37 @@
 """The bot's cancellable worker. Calls yt_dlp as a library, not its CLI."""
 import json
 import sys
+from contextlib import suppress
+from pathlib import Path
 from time import monotonic_ns
 from typing import Any
 
 from yt_dlp import YoutubeDL
+from yt_dlp.postprocessor import PostProcessor
 from yt_dlp.utils import DownloadError as YtDlpError
 from yt_dlp.utils import download_range_func
 
 from ..errors import ParseError
-from .youtube_native import LIVE_FORMAT, VIDEO_ID, VOD_FORMAT, LibraryLog, _probe, add_session, library_options
+from .youtube_native import (
+    DOWNLOAD_SIZE_FILE,
+    LIVE_FORMAT,
+    VIDEO_ID,
+    VOD_FORMAT,
+    LibraryLog,
+    _probe,
+    add_session,
+    library_options,
+)
+
+
+class _ReportDownloadSize(PostProcessor):
+    def run(self, info):
+        formats = info.get("requested_formats") or [info]
+        sizes = [item.get("filesize") or item.get("filesize_approx") for item in formats]
+        if all(type(size) is int and size > 0 for size in sizes):
+            with suppress(OSError):
+                Path(DOWNLOAD_SIZE_FILE).write_text(str(sum(sizes)), encoding="ascii")
+        return [], info
 
 
 def download(payload: dict[str, Any], *, timing: dict[str, float] | None = None) -> str:
@@ -40,10 +62,14 @@ def download(payload: dict[str, Any], *, timing: dict[str, float] | None = None)
     }
     if seconds:
         options["download_ranges"] = download_range_func([], [(0, seconds)])
+    else:
+        options.update(format_sort=["res", "vcodec:av01"], format_sort_force=True)
     setup_start = monotonic_ns()
     try:
         with YoutubeDL(options) as ydl:
             add_session(ydl, payload.get("cookie"))
+            if not seconds and payload.get("report_size"):
+                ydl.add_post_processor(_ReportDownloadSize(), when="before_dl")
             if timing is not None:
                 from .youtube_probe import install_timed_extractor
 

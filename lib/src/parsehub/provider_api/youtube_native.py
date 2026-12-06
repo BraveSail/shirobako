@@ -8,6 +8,7 @@ import re
 import shutil
 import signal
 import sys
+from collections.abc import Awaitable, Callable
 from http.cookiejar import Cookie
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
@@ -20,6 +21,7 @@ from yt_dlp import YoutubeDL
 from yt_dlp.globals import plugin_dirs
 
 from ..errors import DownloadError, DownloadRefused, ParseError
+from ..types.callback import ProgressUnit
 from ..types.media_file import VideoFile
 
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
@@ -32,8 +34,11 @@ REFUSAL = re.compile(
 _META = ("id", "title", "description", "channel", "channel_id", "channel_url", "uploader", "uploader_id",
          "uploader_url", "thumbnail", "duration", "view_count", "like_count", "timestamp", "release_timestamp",
          "upload_date", "live_status", "width", "height")
-VOD_FORMAT = "best[height=1080]/bestvideo[height<=1080]+bestaudio/best[height<=1080]"
+VOD_FORMAT = "bv*[height<=1080]+ba/b[height<=1080]"
 LIVE_FORMAT = "best[protocol^=m3u8][height<=1080]"
+DOWNLOAD_SIZE_FILE = "expected-bytes"
+_CAPTURE_MEDIA = re.compile(r"capture(?:\.f[^.]+)?\.(?:mp4|webm|mkv|mov|m4a|opus|aac|ogg|ts)(?:\.part)?\Z")
+_PROGRESS_INTERVAL = 0.75
 
 
 class LibraryLog:
@@ -239,9 +244,55 @@ def _check_tracks(out: bytes, target: int, *, live: bool) -> tuple[int, int, int
     return width, height, round(duration)
 
 
+def _downloaded_bytes(folder: Path) -> int:
+    # yt-dlp names separate tracks capture.f<ID>.*. FFmpeg can also write a
+    # single capture.*. During a rename or merge, count the same data only once.
+    files: dict[str, int] = {}
+    for path in folder.glob("capture.*"):
+        if not _CAPTURE_MEDIA.fullmatch(path.name):
+            continue
+        name = path.name.removesuffix(".part")
+        try:
+            files[name] = max(files.get(name, 0), path.stat().st_size)
+        except FileNotFoundError:
+            continue
+    tracks = sum(size for name, size in files.items() if name.startswith("capture.f"))
+    combined = max((size for name, size in files.items() if not name.startswith("capture.f")), default=0)
+    return max(tracks, combined)
+
+
+async def _download_worker(
+    folder: Path, timeout: int, progress: Callable[[int, int, ProgressUnit], Awaitable[None]] | None, **request: Any,
+) -> tuple[dict[str, Any], int]:
+    if progress is None:
+        return await _worker(folder, timeout, **request), 0
+
+    task = asyncio.create_task(_worker(folder, timeout, report_size=True, **request))
+    current = 0
+    total = 0
+    try:
+        while not (await asyncio.wait({task}, timeout=_PROGRESS_INTERVAL))[0]:
+            size = _downloaded_bytes(folder)
+            if size <= current:
+                continue
+            current = size
+            if not total:
+                try:
+                    total = int((folder / DOWNLOAD_SIZE_FILE).read_text(encoding="ascii"))
+                except (OSError, ValueError):
+                    pass
+            await progress(current, total if total >= current else 0, "bytes")
+        return task.result(), current
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 async def download_standard_video(
     video_id: str, *, output_dir: Path, expected_duration: int, live_seconds: int,
     cookie: str | None, proxy: str | None,
+    progress: Callable[[int, int, ProgressUnit], Awaitable[None]] | None = None,
 ) -> VideoFile:
     if not VIDEO_ID.fullmatch(video_id) or live_seconds not in {0, 15} or (not live_seconds and expected_duration <= 0):
         raise DownloadError("无效的 YouTube 视频或直播信息。")
@@ -254,8 +305,10 @@ async def download_standard_video(
     with TemporaryDirectory(prefix=".youtube-", dir=output_dir) as work:
         folder = Path(work)
         try:
-            info = await _worker(folder, 32 if live_seconds else 120, action="download", id=video_id,
-                                 live_seconds=live_seconds, cookie=cookie, proxy=proxy)
+            info, downloaded = await _download_worker(
+                folder, 32 if live_seconds else 120, progress, action="download", id=video_id,
+                live_seconds=live_seconds, cookie=cookie, proxy=proxy,
+            )
         except DownloadError:
             raise DownloadRefused("YouTube 下载未完成，未自动重试。", source_url=watch) from None
         if info.get("kind") != "ok":
@@ -279,4 +332,7 @@ async def download_standard_video(
             os.link(clip, dst)  # Atomic publication; refuses to replace an existing file.
         except OSError:
             raise DownloadError("无法发布 YouTube 下载文件。") from None
+    if progress is not None:
+        size = max(downloaded, dst.stat().st_size)
+        await progress(size, size, "bytes")
     return VideoFile(path=str(dst), width=width, height=height, duration=duration)

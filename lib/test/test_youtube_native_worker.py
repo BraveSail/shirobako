@@ -5,11 +5,45 @@ import sys
 from http.cookiejar import CookieJar
 
 import pytest
+from yt_dlp import YoutubeDL
 
 from parsehub.errors import DownloadError
 from parsehub.provider_api import youtube_native, youtube_native_worker
 
 VIDEO = "3JDi959eXcY"
+
+
+@pytest.mark.parametrize(("av1_height", "selection"), [(720, "avc"), (1080, "av1"), (1440, "avc")])
+def test_vod_prefers_resolution_then_av1_within_the_cap(monkeypatch, av1_height, selection):
+    url = "https://example.invalid/media.mp4"
+    formats = [
+        {"format_id": "avc", "vcodec": "avc1.640028", "acodec": "mp4a.40.2",
+         "width": 1920, "height": 1080, "url": url, "source_preference": 5},
+        {"format_id": "av1", "vcodec": "av01.0.08M.08", "acodec": "none",
+         "width": av1_height * 16 // 9, "height": av1_height, "url": url},
+        {"format_id": "audio", "vcodec": "none", "acodec": "mp4a.40.2", "url": url},
+    ]
+
+    class Native(YoutubeDL):
+        def extract_info(self, url, *, download):
+            info = self.process_video_result(
+                {"id": VIDEO, "title": "fixture", "live_status": "not_live", "formats": formats},
+                download=False,
+            )
+            assert info["format_id"] == ("av1+audio" if selection == "av1" else "avc")
+            return info
+
+    monkeypatch.setattr(youtube_native_worker, "YoutubeDL", Native)
+    assert youtube_native_worker.download({"id": VIDEO, "live_seconds": 0}) == "ok"
+
+
+@pytest.mark.parametrize(("sizes", "expected"), [([{"filesize": 600}, {"filesize_approx": 100}], "700"),
+                                                ([{"filesize": 600}, {}], None)])
+def test_download_estimate_requires_sizes_for_all_tracks(monkeypatch, tmp_path, sizes, expected):
+    monkeypatch.chdir(tmp_path)
+    youtube_native_worker._ReportDownloadSize().run({"requested_formats": sizes})
+    path = tmp_path / youtube_native.DOWNLOAD_SIZE_FILE
+    assert (path.read_text() if path.exists() else None) == expected
 
 
 @pytest.mark.parametrize(("status", "live_seconds", "result"), [
