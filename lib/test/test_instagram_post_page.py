@@ -17,6 +17,8 @@ PERMALINK = f"https://www.instagram.com/p/{CODE}/"
 IMAGE = "https://scontent.example.cdninstagram.com/photo.jpg"
 FALLBACK_IMAGE = "https://scontent.example.cdninstagram.com/from-api.jpg"
 THUMBNAIL = {"url": IMAGE + "?stp=dst-webp_s320x320", "width": 320, "height": 320}
+CAROUSEL_PHOTO = IMAGE + "?stp=dst-jpegr_e35_tt6"
+CAROUSEL_VIDEO = "https://scontent.example.cdninstagram.com/video.mp4"
 
 
 def _image(**overrides):
@@ -42,6 +44,22 @@ def _post_page(media, *, code=CODE):
     relay = {"__bbox": {"require": [["RelayPrefetchedStreamCache", "next", [], ["query", bbox]]]}}
     script = {"require": [["ScheduledServerJS", "handle", [], [relay]]]}
     return '<script type="application/json" data-sjs>{}</script>'.format(json.dumps(script))
+
+
+def _carousel(**overrides):
+    return _image(
+        __typename="XIGPolarisCarouselMedia",
+        media_type=8,
+        carousel_media=[
+            _image(code="FirstChild", original_width=4096, original_height=4096,
+                   image_versions2={"candidates": [{"url": CAROUSEL_PHOTO}, THUMBNAIL]}),
+            _image(code="SecondChild", __typename="XIGPolarisVideoMedia", media_type=2,
+                   original_width=1080, original_height=1080,
+                   video_versions=[{"type": 101, "url": CAROUSEL_VIDEO}],
+                   image_versions2={"candidates": [{"url": IMAGE, "width": 720, "height": 720}]}),
+        ],
+        **overrides,
+    )
 
 
 @pytest.fixture
@@ -94,6 +112,49 @@ def test_public_post_uses_one_request_for_body_and_full_size_photo(transport):
     assert int(result.published_at.timestamp()) == 1_750_000_000
     assert result.like_count == 0 and result.view_count is None
     assert [(photo.url, photo.width, photo.height) for photo in result.media] == [(IMAGE, 1440, 1920)]
+
+
+def test_public_carousel_delivers_all_images_and_videos_in_order(transport):
+    calls = transport(_post_page(_carousel()))
+    result = asyncio.run(ParseHub().parse(PERMALINK + "?img_index=1", cookie={"sessionid": "fixture"}))
+    assert calls == [("GET", PERMALINK)]
+    assert result.raw_url == PERMALINK
+    assert result.content == "原帖正文"
+    assert result.author_handle == "example"
+    photo, video = result.media
+    assert (photo.url, photo.width, photo.height) == (CAROUSEL_PHOTO, 4096, 4096)
+    assert (video.url, video.thumb_url, video.width, video.height) == (CAROUSEL_VIDEO, IMAGE, 720, 720)
+
+
+@pytest.mark.parametrize("bad_item", [{}, {"video_versions": []},
+                                     {"video_versions": [{"url": "https://example.org/video.mp4"}]}])
+def test_incomplete_public_carousel_uses_graphql_instead_of_dropping_items(transport, bad_item):
+    post = _carousel()
+    if bad_item:
+        post["carousel_media"][1].update(bad_item)
+    else:
+        post["carousel_media"][1] = bad_item
+    calls = transport(_post_page(post))
+    result = asyncio.run(ParseHub().parse(PERMALINK))
+    assert result.media[0].url == FALLBACK_IMAGE
+    assert calls == [("GET", PERMALINK), ("POST", InstagramAPI.GRAPHQL_URL)]
+
+
+def test_public_carousel_checks_advertised_item_count(transport):
+    calls = transport(_post_page(_carousel(carousel_media_count=3)))
+    result = asyncio.run(ParseHub().parse(PERMALINK))
+    assert result.media[0].url == FALLBACK_IMAGE
+    assert calls == [("GET", PERMALINK), ("POST", InstagramAPI.GRAPHQL_URL)]
+
+
+def test_url_only_resized_carousel_candidate_keeps_its_delivered_dimensions(transport):
+    post = _carousel()
+    url = IMAGE + "?stp=dst-jpegr_e35_s1080x1080_tt6"
+    post["carousel_media"][0]["image_versions2"]["candidates"] = [{"url": url}]
+    transport(_post_page(post))
+    result = asyncio.run(ParseHub().parse(PERMALINK))
+    photo = result.media[0]
+    assert (photo.url, photo.width, photo.height) == (url, 1080, 1080)
 
 
 def test_missing_like_count_is_not_invented(transport):

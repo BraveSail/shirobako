@@ -233,9 +233,9 @@ class InstagramAPI:
         public_navigation = try_public_page and not self.cookie and bool(re.fullmatch(r"[A-Za-z0-9_-]+", shortcode))
         async with self._new_client() as client:
             if public_navigation:
-                public_image = await self._get_public_image(client, shortcode)
-                if public_image is not None:
-                    return public_image
+                public_post = await self._get_public_post(client, shortcode)
+                if public_post is not None:
+                    return public_post
             self._prepare_graphql_client(client)
             payload = await self._post_graphql(
                 client,
@@ -251,7 +251,7 @@ class InstagramAPI:
             raise InstagramAPIError("Fetching Post metadata failed.")
         return media
 
-    async def _get_public_image(self, client: http.AsyncClient, shortcode: str) -> dict[str, Any] | None:
+    async def _get_public_post(self, client: http.AsyncClient, shortcode: str) -> dict[str, Any] | None:
         # Fetch the permalink in place of the anonymous homepage CSRF bootstrap.
         # The same client's cookie jar is used if we still need GraphQL.
         try:
@@ -260,9 +260,9 @@ class InstagramAPI:
             return None
         if response.status_code != 200:
             return None
-        return self._parse_public_image(response.text, shortcode)
+        return self._parse_public_post(response.text, shortcode)
 
-    def _parse_public_image(self, html: str, shortcode: str) -> dict[str, Any] | None:
+    def _parse_public_post(self, html: str, shortcode: str) -> dict[str, Any] | None:
         for script in BeautifulSoup(html, "lxml").select('script[type="application/json"][data-sjs]'):
             text = script.get_text()
             if '"xig_polaris_media"' not in text:
@@ -275,9 +275,14 @@ class InstagramAPI:
                 for inner in _relay_args(_object_at(outer, "__bbox"), "RelayPrefetchedStreamCache", "next"):
                     post = _object_at(inner, "__bbox", "result", "data", "xig_polaris_media")
                     media = _object_at(post, "if_not_gated_logged_out")
-                    if post.get("code") == media.get("code") == shortcode:
-                        if image := self._convert_public_image(media):
-                            return image
+                    if post.get("code") != shortcode or media.get("code") != shortcode:
+                        continue
+                    if media.get("__typename") == "XIGPolarisCarouselMedia" and self._media_type(media) == 8:
+                        normalized = self._convert_public_carousel(media)
+                    else:
+                        normalized = self._convert_public_image(media)
+                    if normalized is not None:
+                        return normalized
         return None
 
     def _convert_public_image(self, media: dict[str, Any]) -> dict[str, Any] | None:
@@ -294,17 +299,81 @@ class InstagramAPI:
         url = self._public_image_candidate(candidates, width, height)
         if url is None:
             return None
-        # The image record can also contain unrelated optional fields. Only
-        # adapt fields understood by the single-image result.
+        return self._convert_public_media(
+            media, media_type=1, image_versions2={"candidates": [{"url": url, "width": width, "height": height}]},
+        )
+
+    def _convert_public_carousel(self, media: dict[str, Any]) -> dict[str, Any] | None:
+        children = media.get("carousel_media")
+        if not isinstance(children, list) or len(children) < 2:
+            return None
+        count = media.get("carousel_media_count")
+        if count is not None and (type(count) is not int or count != len(children)):
+            return None
+        items = []
+        for child in children:
+            item = self._public_carousel_item(_object_at(child))
+            if item is None:
+                return None
+            items.append(item)
+        return self._convert_public_media(
+            media, media_type=8, carousel_media=items, image_versions2=items[0]["image_versions2"],
+        )
+
+    def _public_carousel_item(self, media: dict[str, Any]) -> dict[str, Any] | None:
+        kind = self._media_type(media)
+        if kind not in (1, 2):
+            return None
+        image = self._public_carousel_image(media)
+        if image is None:
+            return None
+        item = {"media_type": kind, "code": media.get("code", ""), "image_versions2": {"candidates": [image]}}
+        if kind == 2:
+            versions = media.get("video_versions")
+            if not isinstance(versions, list):
+                return None
+            for version in versions:
+                video = _object_at(version).get("url")
+                if isinstance(video, str) and self._split_cdn_url(video) is not None:
+                    item["video_versions"] = [{"url": video}]
+                    break
+            else:
+                return None
+        return item
+
+    def _public_carousel_image(self, media: dict[str, Any]) -> dict[str, Any] | None:
+        candidates = _object_at(media, "image_versions2").get("candidates")
+        if not isinstance(candidates, list):
+            return None
+        # Polaris lists the source first. URL-only variants can carry explicit
+        # resize dimensions in stp, while re-encoded sources retain their size.
+        for candidate in candidates:
+            candidate = _object_at(candidate)
+            url = candidate.get("url")
+            parts = self._split_cdn_url(url) if isinstance(url, str) else None
+            if parts is None:
+                continue
+            width, height = candidate.get("width"), candidate.get("height")
+            if type(width) is not int or type(height) is not int or min(width, height) <= 0:
+                transform = parse_qs(parts.query).get("stp", [""])[0]
+                size = re.search(r"(?:^|_)s([1-9]\d{0,4})x([1-9]\d{0,4})(?:_|$)", transform)
+                if size is not None:
+                    width, height = int(size[1]), int(size[2])
+                else:
+                    width, height = media.get("original_width"), media.get("original_height")
+            if type(width) is int and type(height) is int and min(width, height) > 0:
+                return {"url": url, "width": width, "height": height}
+        return None
+
+    def _convert_public_media(self, media: dict[str, Any], **fields: Any) -> dict[str, Any]:
         caption = _object_at(media, "caption").get("text")
         normalized = self._convert_v1_media({
             "code": media["code"],
             "pk": media.get("pk"),
-            "media_type": 1,
             "caption": caption if isinstance(caption, str) else None,
             "taken_at": media.get("taken_at"),
             "user": media.get("user"),
-            "image_versions2": {"candidates": [{"url": url, "width": width, "height": height}]},
+            **fields,
         })
         like_count = media.get("like_count")
         normalized["edge_media_preview_like"] = {"count": like_count if type(like_count) is int else None}
@@ -318,7 +387,7 @@ class InstagramAPI:
             url = candidate.get("url")
             if not isinstance(url, str):
                 continue
-            parts = InstagramAPI._split_image_url(url)
+            parts = InstagramAPI._split_cdn_url(url)
             if parts is None:
                 continue
             size = candidate.get("width"), candidate.get("height")
@@ -331,7 +400,7 @@ class InstagramAPI:
         return source
 
     @staticmethod
-    def _split_image_url(url: str) -> SplitResult | None:
+    def _split_cdn_url(url: str) -> SplitResult | None:
         if "\\" in url or any(char.isspace() for char in url):
             return None
         try:
