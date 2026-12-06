@@ -23,6 +23,7 @@ from pyrogram.types import (
 
 from plugins.parse import reporters
 from plugins.parse.reporters import STATUS_DONE_TEXT, InlineStatusReporter, MessageStatusReporter
+from services.pipeline import PipelineProgressCallback
 
 
 def _rich_text(rich_message) -> str:
@@ -259,6 +260,24 @@ def test_progress_is_throttled_but_stages_are_not():
     reporter._raw_url = "https://x.com/a/status/1"
     asyncio.run(reporter.report("处 理 中..."))
     assert msg.edit_text.await_count == before + 1, "阶段切换不该被节流吞掉"
+
+
+def test_download_progress_updates_rich_message_between_quarters_and_with_unknown_size(monkeypatch):
+    async def scenario():
+        msg = _Msg()
+        reporter = _reporter(msg)
+        clock = 2.0
+        monkeypatch.setattr(reporters, "monotonic", lambda: clock)
+        report = PipelineProgressCallback(reporter, _T())
+        await report(23, 100, "bytes")
+        clock += 2
+        await report(48, 100, "bytes")
+        clock += 2
+        await report(1024**2 * 2, 0, "bytes")
+        messages = [_rich_text(call.kwargs["rich_message"]) for call in msg.edit_text.await_args_list]
+        assert messages == ["下 载 中... | 23%", "下 载 中... | 48%", "下 载 中... | 2.0 MiB"]
+
+    asyncio.run(scenario())
 
 
 def test_report_is_skipped_when_noprogress():
