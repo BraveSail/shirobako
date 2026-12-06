@@ -46,6 +46,9 @@ _META_VIEWER = r"""id => {
         if (viewer && [viewer.USER_ID, viewer.ACCOUNT_ID, viewer.IG_USER_ID]
                 .some(value => String(value) === id)) return true;
     } catch {}
+    try {
+        if (String(window.require?.('PolarisViewer')?.id) === id) return true;
+    } catch {}
     for (const script of document.querySelectorAll('script[type="application/json"]')) {
         const text = script.textContent;
         if (!text.includes('CurrentUserInitialData')) continue;
