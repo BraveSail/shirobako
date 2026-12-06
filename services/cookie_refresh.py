@@ -119,18 +119,21 @@ def _save_updates(
 
 async def _browser(seeds: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
     with tempfile.TemporaryDirectory(prefix="cookie-refresh-") as directory:
-        options: dict[str, Any] = {}
+        command = (sys.executable, "-I", "-B", str(_BROWSER))
         if os.name == "posix" and os.geteuid() == 0:
             import pwd
 
             account = pwd.getpwnam("nobody")
             os.chown(directory, account.pw_uid, account.pw_gid)
-            options = {"user": account.pw_uid, "group": account.pw_gid, "extra_groups": ()}
+            # uvloop does not implement subprocess user/group keyword arguments.
+            command = (
+                "setpriv", f"--reuid={account.pw_uid}", f"--regid={account.pw_gid}",
+                "--clear-groups", "--no-new-privs", "--", *command,
+            )
         process = await asyncio.create_subprocess_exec(
-            sys.executable, "-I", "-B", str(_BROWSER), cwd=directory,
+            *command, cwd=directory,
             env={"PATH": os.defpath, "TMPDIR": directory, "XDG_CONFIG_HOME": directory, "XDG_CACHE_HOME": directory},
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-            **options,
         )
         task = asyncio.create_task(process.communicate(json.dumps(seeds).encode()))
         try:
