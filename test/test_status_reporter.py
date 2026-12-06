@@ -275,7 +275,7 @@ def test_download_progress_updates_rich_message_between_quarters_and_with_unknow
         clock += 2
         await report(1024**2 * 2, 0, "bytes")
         messages = [_rich_text(call.kwargs["rich_message"]) for call in msg.edit_text.await_args_list]
-        assert messages == ["下 载 中... | 23%", "下 载 中... | 48%", "下 载 中... | 2.0 MiB"]
+        assert messages == ["▎下 载 中... | 23%", "▎下 载 中... | 48%", "▎下 载 中... | 2.0 MiB"]
 
     asyncio.run(scenario())
 
