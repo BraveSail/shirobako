@@ -166,6 +166,7 @@ def _patch_client(
 
         async def post(self, url, json=None, headers=None, cookies=None):
             captured.update(url=url, body=json, headers=headers)
+            captured["requests"] = captured.get("requests", 0) + 1
             if failure is not None:
                 raise failure
             return response
@@ -210,6 +211,33 @@ class TestRequestShape:
 
 
 class TestResponses:
+    @pytest.mark.parametrize("content_type", ["application/json", "application/x-ndjson"])
+    def test_first_translation_assembles_all_frames_and_caches_complete_runs(self, monkeypatch, content_type):
+        from plugins import translate
+
+        frames = [
+            {"result": {"content_type": "POST"}},
+            {"result": {"text": "你好"}},
+            {"result": {"text": " "}},
+            {"result": {"text": "世界\n\n🌏\u2028"}},
+            {"result": {"text": "@alice"}},
+            {"result": {"entities": {"user_mentions": [{"screen_name": "alice", "indices": [9, 15]}]}}},
+        ]
+        raw = "\r\n\r\n".join(json.dumps(frame, ensure_ascii=False) for frame in frames).encode()
+        captured = _patch_client(monkeypatch, raw=raw, content_type=content_type)
+        saved = {}
+        monkeypatch.setattr(translate, "get_optional", AsyncMock(side_effect=saved.get))
+        write = AsyncMock(side_effect=lambda key, value, ttl: saved.update({key: value}))
+        monkeypatch.setattr(translate, "set_with_ttl", write)
+        client = Twitter(cookie=dict(COOKIE))
+
+        cold = asyncio.run(translate._translate_id_runs(client, "1", "zh-cn"))
+        assert "".join(run.text for run in cold) == "你好 世界\n\n🌏\u2028@alice"
+        assert cold[-1].url == "https://x.com/alice"
+        assert asyncio.run(translate._translate_id_runs(client, "1", "zh-cn")) == cold
+        write.assert_awaited_once()
+        assert captured["requests"] == 1
+
     def test_401_becomes_translation_unavailable(self, monkeypatch) -> None:
         import asyncio
 
@@ -285,7 +313,7 @@ class TestFailureDiagnostics:
         ("status", "content_type", "raw", "expected"),
         [
             (200, "application/x-ndjson; note=PRIVATE_HEADER", b'{"result": null}\n{"text":"PRIVATE_BODY"}',
-             "stage=decode reason=json_extra_data mime=ndjson json_line=2 json_col=1 tail=json_like"),
+             "stage=payload reason=missing_translation mime=ndjson"),
             (200, "text/plain", b'{"result": null}\ndata: PRIVATE_BODY\n\n',
              "reason=json_extra_data mime=plain json_line=2 tail=sse_like"),
             (200, "text/html", b" " * 81 + b"<!DOCTYPE html><p>PRIVATE_BODY</p>",
@@ -305,6 +333,10 @@ class TestFailureDiagnostics:
             (200, "application/json", b'{"value":"PRIVATE_BODY"}', "stage=payload reason=unexpected_payload field=value"),
             (200, "application/json", b'{"data":"PRIVATE_BODY"}', "reason=missing_translation"),
             (200, "application/json", b'{"result":{"text":"  "}}', "reason=empty_translation"),
+            (200, "application/json", b'{"result":{"text":"PRIVATE_BODY"}}\n{"result":',
+             "stage=decode reason=invalid_json json_line=2"),
+            (200, "application/json", b'{"result":{"text":"PRIVATE_BODY"}}\n{"error":{"code":131}}',
+             "stage=payload reason=upstream_error x_code=131"),
         ],
     )
     def test_provider_failure_is_diagnostic_without_sensitive_data(self, monkeypatch, status, content_type, raw, expected):
