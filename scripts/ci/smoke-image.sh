@@ -11,6 +11,12 @@ docker run --rm --network none --platform "$platform" --cap-drop ALL \
     --security-opt no-new-privileges --entrypoint /app/.venv/bin/python "$image" \
     -c 'import shutil; from yt_dlp import YoutubeDL; from yt_dlp.version import __version__; assert __version__ == "2026.11.23" and not shutil.which("yt-dlp")'
 
+# Start the packaged browser on both architectures and open all four isolated tabs offline.
+docker run --rm --network none --platform "$platform" --cap-drop ALL \
+    --security-opt no-new-privileges --user 65534:65534 \
+    -e XDG_CONFIG_HOME=/tmp -e XDG_CACHE_HOME=/tmp --entrypoint /app/.venv/bin/python "$image" \
+    -c 'import asyncio; from scripts.cookie_refresh_browser import SITES, _run; seeds = dict.fromkeys(SITES, {}); assert asyncio.run(_run(seeds)) == seeds'
+
 # Keep the network boundary deterministic. The stub accepts the bot's SOCKS5
 # greeting on loopback and holds the connection while Docker runs its probe.
 stub=$(docker run -d --network none --platform "$platform" "$image" python -uc '

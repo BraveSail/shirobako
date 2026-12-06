@@ -28,7 +28,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libjemalloc2 \
         ffmpeg \
         media-types \
-        curl unzip ca-certificates \
+        curl unzip ca-certificates chromium \
     && rm -rf /var/lib/apt/lists/*
 
 ENV PATH="/app/.venv/bin:$PATH"

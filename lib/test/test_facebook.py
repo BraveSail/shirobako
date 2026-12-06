@@ -186,3 +186,26 @@ def test_parser_result_video_url_is_media_not_page(monkeypatch):
     assert video.duration == 136
     assert (video.width, video.height) == (720, 1280)
     assert result.title.startswith("Padre enseña")
+
+
+def test_configured_session_is_scoped_to_facebook(monkeypatch):
+    from urllib.request import Request
+
+    from parsehub.utils.helpers import SecretCookie
+
+    async def fake_get_video(self, url):
+        for target, expect in (
+            (url, "c_user=42; xs=fixture"),
+            ("http://www.facebook.com/watch/", None),
+            ("https://www.facebook.com.example.org/", None),
+        ):
+            request = Request(target)
+            self.cookies.jar.add_cookie_header(request)
+            assert request.get_header("Cookie") == expect
+        return parse_video_html(_html("facebook_watch.html"), WATCH_ID)
+
+    from parsehub.provider_api.facebook import FacebookAPI
+
+    monkeypatch.setattr(FacebookAPI, "get_video", fake_get_video)
+    parser = FacebookParse(cookie=SecretCookie("c_user=42; xs=fixture"))
+    asyncio.run(parser._do_parse(f"https://www.facebook.com/watch/?v={WATCH_ID}"))

@@ -30,7 +30,9 @@ class FacebookParse(BaseParser):
 
     async def _do_parse(self, raw_url: str) -> FacebookVideoParseResult:
         try:
-            video = await FacebookAPI(proxy=self.proxy).get_video(raw_url)
+            video = await FacebookAPI(proxy=self.proxy, cookie=self.cookie.get_value() if self.cookie else None).get_video(
+                raw_url
+            )
         except Exception as e:
             raise ParseError(f"Facebook 解析失败: {e}") from e
 
