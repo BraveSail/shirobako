@@ -113,6 +113,55 @@ def _translation_http_error(response: Response) -> XTranslationFailure:
     return _translation_failure(response, reason, message, stage="http", **codes)
 
 
+def _translation_value(response: Response, payload: object, *, streamed: bool = False) -> dict:
+    if not isinstance(payload, dict):
+        raise _translation_failure(response, "unexpected_payload", "X 翻译响应不是对象", stage="payload", field="root")
+    # result 是真实响应字段；保留对 value 形态的兼容。
+    field = "result"
+    value = payload.get(field)
+    if not value and "value" in payload:
+        field = "value"
+        value = payload.get(field)
+    if payload.get("error") or (payload.get("errors") and (streamed or not value)):
+        raise _translation_failure(
+            response, "upstream_error", "X 翻译接口返回错误", stage="payload", **_x_error_code(payload),
+        )
+    if streamed and field in payload and value is None:
+        return {}
+    if value is None or (not streamed and not value):
+        raise _translation_failure(response, "missing_translation", "X 没有返回译文（缺 result/value）", stage="payload")
+    if not isinstance(value, dict):
+        raise _translation_failure(response, "unexpected_payload", "X 翻译结果不是对象", stage="payload", field=field)
+    return value
+
+
+def _decode_translation_stream(response: Response, body: str) -> tuple[str, dict]:
+    parts: list[str] = []
+    entities: dict = {}
+    # JSON records are LF-delimited. splitlines() also splits literal Unicode text (e.g. U+2028).
+    for number, line in enumerate(body.split("\n"), 1):
+        if not line.strip():
+            continue
+        try:
+            payload = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise _translation_failure(
+                response, "invalid_json", "X 翻译分段不是合法 JSON", stage="decode",
+                json_line=number, json_col=exc.colno, body_kind=_body_kind(line),
+            ) from None
+        value = _translation_value(response, payload, streamed=True)
+        chunk = value.get("text", "")
+        if not isinstance(chunk, str):
+            raise _translation_failure(response, "unexpected_payload", "X 翻译片段不是文本", stage="payload", field="text")
+        parts.append(chunk)
+        if isinstance(value.get("entities"), dict) and value["entities"]:
+            entities = value["entities"]
+    text = "".join(parts)
+    if not text.strip():
+        raise _translation_failure(response, "empty_translation", "X 没有返回译文（text 为空）", stage="payload")
+    return text, entities
+
+
 def _decode_translation(response: Response) -> tuple[str, dict]:
     if not 200 <= response.status_code < 400:
         raise _translation_http_error(response)
@@ -120,30 +169,17 @@ def _decode_translation(response: Response) -> tuple[str, dict]:
         payload = response.json()
     except json.JSONDecodeError as exc:
         extra = exc.msg == "Extra data"
+        if extra and exc.lineno > 1 and _body_kind(exc.doc, exc.pos) == "json_like":
+            return _decode_translation_stream(response, exc.doc)
         shape = {"tail": _body_kind(exc.doc, exc.pos)} if extra else {"body_kind": _body_kind(exc.doc)}
         raise _translation_failure(
-            response, "json_extra_data" if extra else "invalid_json", "X 翻译响应不是单个合法 JSON",
+            response, "json_extra_data" if extra else "invalid_json", "X 翻译响应不是合法 JSON",
             stage="decode", json_line=exc.lineno, json_col=exc.colno, json_offset=exc.pos, **shape,
         ) from None
     except (UnicodeDecodeError, LookupError):
         raise _translation_failure(response, "invalid_encoding", "X 翻译响应编码无法解读", stage="decode") from None
 
-    if not isinstance(payload, dict):
-        raise _translation_failure(response, "unexpected_payload", "X 翻译响应不是对象", stage="payload", field="root")
-    # result 是真实响应字段；保留对 value 形态的兼容。
-    field = "result"
-    value = payload.get(field)
-    if not value:
-        field = "value"
-        value = payload.get(field)
-    if payload.get("error") or (payload.get("errors") and not value):
-        raise _translation_failure(
-            response, "upstream_error", "X 翻译接口返回错误", stage="payload", **_x_error_code(payload),
-        )
-    if not value:
-        raise _translation_failure(response, "missing_translation", "X 没有返回译文（缺 result/value）", stage="payload")
-    if not isinstance(value, dict):
-        raise _translation_failure(response, "unexpected_payload", "X 翻译结果不是对象", stage="payload", field=field)
+    value = _translation_value(response, payload)
     text = str(value.get("text") or "").strip()
     if not text:
         raise _translation_failure(response, "empty_translation", "X 没有返回译文（text 为空）", stage="payload")
