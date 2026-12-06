@@ -404,11 +404,14 @@ def parse_video_html(html: str, video_id: str | None = None) -> FacebookVideo:
 
 
 class FacebookAPI:
-    """Facebook 视频页解析入口（匿名，无需 cookie）。"""
+    """Facebook 视频页解析入口，支持匿名访问或已配置的登录态。"""
 
-    def __init__(self, *, proxy: str | None = None, timeout: float = 30.0):
+    def __init__(self, *, proxy: str | None = None, timeout: float = 30.0, cookie: dict[str, str] | None = None):
         self.proxy = proxy
         self.timeout = timeout
+        self.cookies = http.Cookies()
+        for name, value in (cookie or {}).items():
+            self.cookies.set(name, value, domain=".facebook.com", secure=True)
 
     async def get_video(self, url: str) -> FacebookVideo:
         """抓取视频页并解析。``/share/v/<token>`` 这类短链靠跟随重定向拿到 id。"""
@@ -417,6 +420,7 @@ class FacebookAPI:
                 proxy=self.proxy,
                 timeout=self.timeout,
                 headers={"User-Agent": _VIDEO_PAGE_USER_AGENT},
+                cookies=self.cookies,
             ) as client:
                 response = await client.get(url, follow_redirects=True)
                 response.raise_for_status()

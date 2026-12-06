@@ -1,5 +1,7 @@
 # yt-cookie —— YouTube 登录态 cookie 的自动刷新
 
+当前容器部署使用 [四平台刷新](../../doc/container-cookie-refresh.md)。本页记录原宿主机方案和回退命令。
+
 `refresh_cookie.py` 是**宿主机侧**工具（**不进容器** —— 容器不装 Chromium）。
 
 ## 为什么需要它

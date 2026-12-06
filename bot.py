@@ -1,5 +1,6 @@
 import asyncio
 import shutil
+from contextlib import suppress
 from typing import Any
 
 import pillow_heif
@@ -13,6 +14,7 @@ from db.init import init_db
 from i18n import ISO639_MAP
 from log import enable_library_diagnostics, logger, setup_logging
 from plugins.helpers import COMMANDS
+from services.cookie_refresh import run_cookie_refresh
 from utils.event_loop import setup_optimized_event_loop
 
 pillow_heif.register_heif_opener()
@@ -33,6 +35,7 @@ BOT_WORKERS = 32
 class Bot(Client):
     def __init__(self) -> None:
         self.cfg = bs
+        self._cookie_refresh_task: asyncio.Task[None] | None = None
 
         super().__init__(
             self.cfg.bot_session_name,
@@ -66,16 +69,31 @@ class Bot(Client):
         asyncio.create_task(heartbeat_task(self))
 
         await self.set_menu()
+        if self._cookie_refresh_task is None or self._cookie_refresh_task.done():
+            self._cookie_refresh_task = asyncio.create_task(
+                run_cookie_refresh(self.cfg.config_path, self._notify_cookie_refresh_failure)
+            )
         return self
 
     async def stop(self, *args: Any, **kwargs: Any) -> Client:
         ws.exit_flag = True
+        if self._cookie_refresh_task is not None:
+            self._cookie_refresh_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._cookie_refresh_task
+            self._cookie_refresh_task = None
         await super().stop(*args, **kwargs)
         await close_db()
         # 结束时清理下载残留
         if self.cfg.download_dir.exists() and not self.cfg.debug_skip_cleanup:
             shutil.rmtree(self.cfg.download_dir)
         return self
+
+    async def _notify_cookie_refresh_failure(self) -> None:
+        if self.cfg.admin_user_ids:
+            await self.send_message(
+                self.cfg.admin_user_ids[0], "YouTube Cookie 刷新失败，机器人保留原配置，冷却后会自动再试。"
+            )
 
     def init_watchdog(self) -> None:
         self.add_handler(ConnectHandler(on_connect))
