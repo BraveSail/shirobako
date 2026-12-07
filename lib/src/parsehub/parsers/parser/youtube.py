@@ -1,4 +1,4 @@
-"""解析 YouTube 视频、音乐和社区帖子。视频与音乐使用 yt-dlp 库，帖子读取页面数据。"""
+"""从 YouTube 页面读取视频与帖子信息，通过 yt-dlp 下载视频和音乐。"""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ from ...provider_api.youtube import (
     fetch_post,
     post_id_from_url,
 )
-from ...provider_api.youtube_native import download_standard_video, probe_standard_video
-from ...provider_api.youtube_video import SelectedStreams, VideoMetadata, YoutubeVideo
+from ...provider_api.youtube_native import download_standard_video
+from ...provider_api.youtube_video import SelectedStreams, YoutubeVideo, YoutubeVideoError, fetch_video_metadata
 from ...types import (
     DownloadResult,
     ImageRef,
@@ -29,7 +29,7 @@ from ...types import (
     VideoRef,
 )
 from ...types.document import Block, Document, TextRun, paragraph, plain
-from ...utils.helpers import image_ext_from_url, profile_url, to_datetime, to_int
+from ...utils.helpers import image_ext_from_url, profile_url
 from ..base.base import BaseParser
 
 #: 直播从**当前时刻**抓多久（秒）。直播的流没有时长, 取流靠墙钟停, 这里定义目标时长；
@@ -55,7 +55,7 @@ class YtbParse(BaseParser):
     __reserved_parameters__ = ["v", "list", "index"]
 
     async def _do_parse(self, raw_url: str) -> YtbVideoParseResult | MultimediaParseResult:
-        """帖子沿用页面解析，视频和音乐走原生 yt_dlp 库。"""
+        """按链接类型读取帖子或视频的页面数据。"""
         if post_id_from_url(raw_url):
             return await self._parse_post(raw_url)
         return await self._parse_video(raw_url)
@@ -69,38 +69,15 @@ class YtbParse(BaseParser):
         video_id = match.group(1)
         values = self.cookie.get_value() if self.cookie else None
         cookie = "; ".join(f"{key}={value}" for key, value in values.items()) if values else None
-        meta = await probe_standard_video(video_id, cookie=cookie, proxy=self.proxy)
-        uploader = str(meta.get("uploader_id") or "")
-        upload_date = str(meta.get("upload_date") or "")
-        if len(upload_date) == 8 and upload_date.isascii() and upload_date.isdecimal():
-            upload_date = f"{upload_date[:4]}-{upload_date[4:6]}-{upload_date[6:]}"
-        upcoming = meta.get("live_status") == "is_upcoming"
-        info = YoutubeVideo(
-            video_id=video_id,
-            title=str(meta.get("title") or ""),
-            description=str(meta.get("description") or ""),
-            author_name=str(meta.get("channel") or meta.get("uploader") or ""),
-            channel_id=str(meta.get("channel_id") or ""),
-            thumbnail=str(meta.get("thumbnail") or ""),
-            duration=to_int(meta.get("duration")) or 0,
-            is_live=meta.get("live_status") == "is_live",
-            is_upcoming=upcoming,
-            scheduled_at=to_datetime(meta.get("release_timestamp")) if upcoming else None,
-            view_count=to_int(meta.get("view_count")),
-            metadata=VideoMetadata(
-                published_at=to_datetime(
-                    (None if upcoming else meta.get("release_timestamp")) or meta.get("timestamp") or upload_date
-                ),
-                like_count=to_int(meta.get("like_count")),
-                author_handle=uploader.removeprefix("@") if uploader.startswith("@") else "",
-                author_url=str(meta.get("uploader_url") or meta.get("channel_url") or ""),
-            ),
-        )
+        try:
+            info = await fetch_video_metadata(video_id, cookie=values, proxy=self.proxy)
+        except YoutubeVideoError as exc:
+            raise ParseError(f"无法解析 YouTube 视频: {exc}") from exc
         selected = SelectedStreams(
             video_url=f"https://www.youtube.com/watch?v={video_id}",
             audio_url=None,
-            width=to_int(meta.get("width")) or 0,
-            height=to_int(meta.get("height")) or 0,
+            width=0,
+            height=0,
             duration=info.duration,
         )
         return YtbVideoParseResult(info=info, selected=selected, cookie=cookie)

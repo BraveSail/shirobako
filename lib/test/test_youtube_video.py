@@ -31,6 +31,7 @@ from parsehub.provider_api.youtube_video import (
     _extract_player_response,
     _reset_visitor_cache,
     fetch_video,
+    fetch_video_metadata,
     parse_microformat,
     parse_player_response,
     select_streams,
@@ -275,11 +276,31 @@ def test_video_id_from_url():
 
 def test_parser_raises_parse_error_when_player_is_unplayable():
     async def fake_fetch(video_id, **_kwargs):
-        raise ParseError("YouTube 未返回可解析的视频或直播。")
+        raise YoutubeVideoError("LOGIN_REQUIRED")
 
-    with patch("parsehub.parsers.parser.youtube.probe_standard_video", new=fake_fetch):
-        with pytest.raises(ParseError):
+    with patch("parsehub.parsers.parser.youtube.fetch_video_metadata", new=fake_fetch):
+        with pytest.raises(ParseError, match="LOGIN_REQUIRED"):
             asyncio.run(YtbParse().parse(VIDEO_URL))
+
+
+@pytest.mark.parametrize(("status", "detail_changes", "streaming", "error"), [
+    ("LOGIN_REQUIRED", {}, {}, "LOGIN_REQUIRED"),
+    ("LIVE_STREAM_OFFLINE", {}, {}, "LIVE_STREAM_OFFLINE"),
+    ("OK", {"videoId": "AAAAAAAAAAA"}, {}, "对应的视频信息"),
+    ("OK", {"lengthSeconds": "0"}, {}, "完整的视频信息"),
+    ("OK", {}, {"licenseInfos": [{}]}, "DRM"),
+])
+def test_watch_metadata_rejects_unavailable_or_incomplete_videos(status, detail_changes, streaming, error):
+    payload = {
+        "playabilityStatus": {"status": status},
+        "videoDetails": {"videoId": "dQw4w9WgXcQ", "title": "fixture", "lengthSeconds": "20"} | detail_changes,
+        "streamingData": streaming,
+    }
+    with (
+        patch.object(youtube_video.http, "AsyncClient", _watch_client(watch_data=payload)),
+        pytest.raises(YoutubeVideoError, match=error),
+    ):
+        asyncio.run(fetch_video_metadata("dQw4w9WgXcQ"))
 
 
 def test_parser_rejects_a_url_without_a_video_id():
@@ -901,7 +922,7 @@ def test_post_links_still_use_the_page_path_not_the_video_path():
 
     post_url = "https://www.youtube.com/post/Ugkxzq0QbgtS1VgHo8hIjZwpiwshZSvd-JtO"
     with (
-        patch("parsehub.parsers.parser.youtube.probe_standard_video", new=fake_fetch_video),
+        patch("parsehub.parsers.parser.youtube.fetch_video_metadata", new=fake_fetch_video),
         patch("parsehub.parsers.parser.youtube.fetch_post", new=fake_fetch_post),
     ):
         result = asyncio.run(YtbParse().parse(post_url))

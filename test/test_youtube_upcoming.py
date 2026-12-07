@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from parsehub.parsers.parser import youtube
+from parsehub.provider_api.youtube_video import YoutubeVideo
 from pyrogram.raw import types as tl
 from test_document_render import _of, _render, _text
 
@@ -50,11 +51,12 @@ def test_schedule_renders_absolute_and_relative_time(seconds):
 
 
 def test_upcoming_inline_is_text_only_with_cover(monkeypatch):
-    meta = {"id": VIDEO, "title": "scheduled", "description": "body", "live_status": "is_upcoming",
-            "release_timestamp": 1798728300, "thumbnail": "https://i.ytimg.com/vi/ZvYpAyQB15g/hqdefault.jpg"}
-    monkeypatch.setattr(youtube, "probe_standard_video", AsyncMock(return_value=meta))
+    meta = YoutubeVideo(video_id=VIDEO, title="scheduled", description="body", is_upcoming=True,
+                        scheduled_at=datetime.fromtimestamp(1798728300, UTC),
+                        thumbnail="https://i.ytimg.com/vi/ZvYpAyQB15g/hqdefault.jpg")
+    monkeypatch.setattr(youtube, "fetch_video_metadata", AsyncMock(return_value=meta))
     result = asyncio.run(youtube.YtbParse().parse(WATCH))
-    assert inline.inline_cover_url(result) == meta["thumbnail"]
+    assert inline.inline_cover_url(result) == meta.thumbnail
     assert inline.inline_reply_markup(result) is None
     content = inline.build_inline_rich_content(result, lang="zh-hans", config=DEFAULT_SETTINGS_CONFIG)
     assert content is not None
@@ -69,9 +71,9 @@ def test_guest_upcoming_sends_final_metadata_once(monkeypatch):
     async def session():
         yield None
 
-    meta = {"id": VIDEO, "title": "scheduled", "description": "body", "live_status": "is_upcoming",
-            "release_timestamp": 1798728300}
-    monkeypatch.setattr(youtube, "probe_standard_video", AsyncMock(return_value=meta))
+    meta = YoutubeVideo(video_id=VIDEO, title="scheduled", description="body", is_upcoming=True,
+                        scheduled_at=datetime.fromtimestamp(1798728300, UTC))
+    monkeypatch.setattr(youtube, "fetch_video_metadata", AsyncMock(return_value=meta))
     result = asyncio.run(youtube.YtbParse().parse(WATCH))
     service = Mock(get_raw_url=AsyncMock(return_value=WATCH), parse=AsyncMock(return_value=result))
     monkeypatch.setattr(guest, "get_session", session)

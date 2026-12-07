@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from parsehub.parsers.parser import youtube
-from parsehub.provider_api import youtube_native
+from parsehub.provider_api import youtube_native, youtube_video
 from parsehub.provider_api.youtube_video import SabrSource, SelectedStreams, YoutubeVideo
 from parsehub.types import VideoFile
 from parsehub.utils.helpers import SecretCookie
@@ -88,13 +88,22 @@ def test_routes_both_video_modes_to_the_library(monkeypatch, tmp_path, live):
         live_seconds=15 if live else 0,cookie='LOGIN_INFO=fixture-only',proxy='http://127.0.0.1:8080',progress=None)
 
 
-def test_parser_uses_library_metadata_and_does_not_publish_signed_urls(monkeypatch):
-    native=AsyncMock(return_value={'id':VIDEO,'title':'native fixture','description':'published description',
-        'channel':'author','channel_id':'UCfixture','live_status':'is_live','width':1280,'height':720})
-    monkeypatch.setattr(youtube,'probe_standard_video',native,raising=False)
-    if hasattr(youtube,'fetch_video'):
-        monkeypatch.setattr(youtube,'fetch_video',AsyncMock(side_effect=AssertionError('legacy parser selected')))
-    parser=youtube.YtbParse(proxy=None,cookie=SecretCookie('LOGIN_INFO=fixture-only'))
-    result=asyncio.run(parser.parse(WATCH))
-    assert result.info.is_live and result.title=='native fixture' and result.selected.video_url==WATCH
-    native.assert_awaited_once_with(VIDEO,cookie='LOGIN_INFO=fixture-only',proxy=None)
+def test_parser_reads_watch_metadata_without_calling_yt_dlp_or_preparing_streams(monkeypatch):
+    watch = AsyncMock(return_value=({
+        "playabilityStatus": {"status": "OK"},
+        "videoDetails": {"videoId": VIDEO, "title": "watch fixture", "author": "author",
+                         "shortDescription": "published description", "isLive": True},
+        "streamingData": {"formats": [{"url": "https://example.invalid/media?signature=fixture"}]},
+    }, ""))
+    unexpected = AsyncMock(side_effect=AssertionError("media preparation during parse"))
+    monkeypatch.setattr(youtube_video, "_fetch_watch_page", watch)
+    monkeypatch.setattr(youtube_video, "_prepare_stream_urls", unexpected)
+    monkeypatch.setattr(youtube_native, "_worker", unexpected)
+    proxy = "http://127.0.0.1:8080"
+    parser = youtube.YtbParse(proxy=proxy, cookie=SecretCookie("LOGIN_INFO=fixture-only"))
+    result = asyncio.run(parser.parse(WATCH))
+    assert result.info.is_live and result.title == "watch fixture" and result.selected.video_url == WATCH
+    assert result.content == "published description" and not result.info.streams
+    assert result.cookie == "LOGIN_INFO=fixture-only"
+    watch.assert_awaited_once_with(VIDEO, cookie={"LOGIN_INFO": "fixture-only"}, proxy=proxy, timeout=8)
+    unexpected.assert_not_awaited()
