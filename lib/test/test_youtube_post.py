@@ -96,7 +96,7 @@ def test_a_post_url_is_parsed_from_the_page_not_through_the_video_path():
 
     with (
         patch("parsehub.parsers.parser.youtube.fetch_post", new=fake_fetch_post),
-        patch("parsehub.parsers.parser.youtube.probe_standard_video", new=boom),
+        patch("parsehub.parsers.parser.youtube.fetch_video_metadata", new=boom),
     ):
         result = asyncio.run(YtbParse().parse(f"https://www.youtube.com/post/{SINGLE_IMAGE_ID}"))
 

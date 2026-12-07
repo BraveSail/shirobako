@@ -439,6 +439,13 @@ def parse_player_response(data: dict[str, Any], *, video_id: str = "") -> Youtub
     if not streams and extract_sabr_source(data) is None:
         raise YoutubeVideoError("player 响应里没有带明文 url 的流")
 
+    video = _video_from_details(details, video_id=video_id)
+    video.streams = streams
+    video.is_live = _is_live(data)
+    return video
+
+
+def _video_from_details(details: dict[str, Any], *, video_id: str) -> YoutubeVideo:
     thumbnails = (details.get("thumbnail") or {}).get("thumbnails") or []
     thumbnail = ""
     if thumbnails:
@@ -456,8 +463,6 @@ def parse_player_response(data: dict[str, Any], *, video_id: str = "") -> Youtub
         thumbnail=thumbnail,
         duration=to_int(details.get("lengthSeconds")) or 0,
         view_count=to_int(details.get("viewCount")),
-        streams=streams,
-        is_live=_is_live(data),
     )
 
 
@@ -853,6 +858,7 @@ async def _fetch_watch_page(
     *,
     proxy: str | None,
     cookie: dict[str, str] | None,
+    timeout: int = 30,
 ) -> tuple[dict[str, Any], str]:
     """GET watch 页并取出内嵌 playerResponse。
 
@@ -870,7 +876,7 @@ async def _fetch_watch_page(
         ),
     }
     url = WATCH_URL.format(video_id=video_id)
-    async with http.AsyncClient(proxy=proxy, cookies=cookie, timeout=30) as client:
+    async with http.AsyncClient(proxy=proxy, cookies=cookie, timeout=timeout) as client:
         response = await client.get(url, headers=headers)
     if response.status_code != 200:
         raise YoutubeVideoError(f"watch 页返回 HTTP {response.status_code}")
@@ -878,6 +884,40 @@ async def _fetch_watch_page(
     if not data:
         raise YoutubeVideoError("watch 页里没有 ytInitialPlayerResponse")
     return data, response.text
+
+
+async def fetch_video_metadata(
+    video_id: str, *, proxy: str | None = None, cookie: dict[str, str] | None = None,
+) -> YoutubeVideo:
+    """Read the watch page for the first message, without preparing media streams."""
+    try:
+        data, _ = await _fetch_watch_page(video_id, proxy=proxy, cookie=cookie, timeout=8)
+    except http.HTTPError as exc:
+        raise YoutubeVideoError("请求 YouTube 播放页失败或超时。") from exc
+
+    playability = data.get("playabilityStatus") or {}
+    status = playability.get("status")
+    details = data.get("videoDetails")
+    if not isinstance(details, dict) or details.get("videoId") != video_id:
+        raise YoutubeVideoError(_playability_error(data) or "播放页未返回对应的视频信息。")
+    upcoming = details.get("isUpcoming") is True and status in ("LIVE_STREAM_OFFLINE", "OK")
+    if not upcoming and status != "OK":
+        raise YoutubeVideoError(_playability_error(data) or "播放页未确认视频状态。")
+    if (data.get("streamingData") or {}).get("licenseInfos"):
+        raise YoutubeVideoError("YouTube 视频受 DRM 保护。")
+
+    video = _video_from_details(details, video_id=video_id)
+    video.metadata = parse_microformat(data)
+    video.is_upcoming = upcoming
+    if upcoming:
+        renderer = (data.get("microformat") or {}).get("playerMicroformatRenderer") or {}
+        broadcast = renderer.get("liveBroadcastDetails") or {}
+        video.scheduled_at = to_datetime(broadcast.get("startTimestamp"))
+    else:
+        video.is_live = _is_live(data)
+    if not video.title or (not upcoming and not video.is_live and video.duration <= 0):
+        raise YoutubeVideoError("播放页未返回完整的视频信息。")
+    return video
 
 
 async def _request_player(
@@ -1109,6 +1149,7 @@ __all__ = [
     "apply_solved_n",
     "extract_sabr_source",
     "fetch_video",
+    "fetch_video_metadata",
     "parse_microformat",
     "parse_player_response",
     "select_streams",

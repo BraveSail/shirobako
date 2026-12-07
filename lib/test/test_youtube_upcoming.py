@@ -9,6 +9,7 @@ from yt_dlp.extractor.youtube import YoutubeIE
 
 from parsehub.parsers.parser import youtube
 from parsehub.provider_api import youtube_native as native
+from parsehub.provider_api import youtube_video
 from parsehub.types.serialize import can_rebuild_from_cache
 
 VIDEO = "ZvYpAyQB15g"
@@ -42,18 +43,25 @@ def test_pinned_upcoming_has_metadata_without_formats(monkeypatch, defer):
 
 @pytest.mark.parametrize("timestamp", [START, None])
 def test_upcoming_parser_preserves_schedule_and_never_downloads(monkeypatch, tmp_path, timestamp):
-    probe = AsyncMock(return_value={"id": VIDEO, "title": "scheduled", "description": "body",
-        "channel": "author", "thumbnail": "https://i.ytimg.com/vi/ZvYpAyQB15g/hqdefault.jpg",
-        "live_status": "is_upcoming", "release_timestamp": timestamp, "timestamp": 1796500000})
+    cover = "https://i.ytimg.com/vi/ZvYpAyQB15g/hqdefault.jpg"
+    watch = AsyncMock(return_value=({
+        "playabilityStatus": {"status": "LIVE_STREAM_OFFLINE"},
+        "videoDetails": {"videoId": VIDEO, "title": "scheduled", "shortDescription": "body",
+                         "author": "author", "thumbnail": {"thumbnails": [{"url": cover}]},
+                         "isUpcoming": True, "isLiveContent": True},
+        "microformat": {"playerMicroformatRenderer": {"publishDate": 1796500000, "liveBroadcastDetails": {
+            "startTimestamp": datetime.fromtimestamp(timestamp, UTC).isoformat() if timestamp else None,
+        }}},
+    }, ""))
     download = AsyncMock(side_effect=AssertionError("download worker started"))
-    monkeypatch.setattr(youtube, "probe_standard_video", probe)
+    monkeypatch.setattr(youtube_video, "_fetch_watch_page", watch)
     monkeypatch.setattr(youtube, "download_standard_video", download)
     result = asyncio.run(youtube.YtbParse().parse(WATCH))
     assert result.is_upcoming and result.media is None
     assert result.scheduled_at == (datetime.fromtimestamp(START, UTC) if timestamp else None)
     assert result.published_at == datetime.fromtimestamp(1796500000, UTC)
     assert result.title == "scheduled" and result.content == "body" and result.author_name == "author"
-    assert result.thumbnail_url == probe.return_value["thumbnail"]
+    assert result.thumbnail_url == cover
     data = result.to_dict()
     assert data["is_upcoming"] and data["media"] is None and data["thumbnail_url"] == result.thumbnail_url
     assert data["scheduled_at"] == (result.scheduled_at.isoformat() if timestamp else None)
