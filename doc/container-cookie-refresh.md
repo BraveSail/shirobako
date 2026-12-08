@@ -9,7 +9,9 @@ jitter_seconds: 420
 failure_cooldown_seconds: 3600
 ```
 
-每轮启动一个无头 Chromium，每个平台一页，浏览器上下文独立。凭据从同目录 `platform_config.yaml` 各平台的第一条可用 Cookie 读取。容器只在网页确认原会话后写回，配置变更随下一次平台配置读取生效。轮到无登录态的平台时记录 `missing_session`，标签页等待种子。
+每个平台启动独立的无头 Chromium，复用同一个标签页。首次打开目标页面，后续调用浏览器的 `page.reload()`。YouTube 在登录后保留历史记录页。浏览器配置存放于 Compose 的 `cookie-browser` 卷，容器重建后继续使用。
+
+凭据来自同目录 `platform_config.yaml` 各平台的第一条可用 Cookie。首次使用配置或手动更新 Cookie 时，浏览器载入新的 Cookie。运行期间由浏览器维护登录状态，只有网页确认登录后，容器才向应用配置写回 Cookie。新配置随下次读取生效。缺少登录 Cookie 时记录 `missing_session`，该平台等待配置。
 
 Facebook 使用自己的 `c_user` 和 `xs`。Instagram 与 Threads 分别使用对应网站的会话。登录过期、遇到验证码或平台无法确认账号时，使用该网站的浏览器正常登录后在服务器上更新对应 Cookie。刷新器依靠已有会话续期。
 

@@ -3,7 +3,7 @@ import json
 import shutil
 import stat
 import subprocess
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import yaml
 
@@ -20,26 +20,6 @@ def _cookie(values):
     return "; ".join(f"{key}={value}" for key, value in values.items())
 
 
-def test_refresh_four_tabs_preserves_separate_sessions(monkeypatch):
-    class Browser:
-        def __init__(self):
-            self.contexts = []
-
-        async def new_context(self, *, locale):
-            context = AsyncMock()
-            self.contexts.append(context)
-            return context
-
-    fake = Browser()
-    visit = AsyncMock(side_effect=lambda name, context, page, seed: seed)
-    monkeypatch.setattr(browser, "_visit", visit)
-    seeds = dict(youtube=YOUTUBE, instagram=INSTAGRAM, threads=THREADS, facebook=FACEBOOK)
-    assert asyncio.run(browser.refresh_tabs(fake, seeds)) == seeds
-    assert len(fake.contexts) == 4
-    assert all(ctx.new_page.await_count == ctx.close.await_count == 1 for ctx in fake.contexts)
-    assert {call.args[0]: call.args[3] for call in visit.await_args_list} == seeds
-
-
 def test_cycle_updates_only_verified_platforms_and_keeps_concurrent_settings(tmp_path, monkeypatch):
     path = tmp_path / "platform_config.yaml"
     initial = {
@@ -53,16 +33,18 @@ def test_cycle_updates_only_verified_platforms_and_keeps_concurrent_settings(tmp
     }
     path.write_text(yaml.safe_dump(initial))
     new_yt = YOUTUBE | {"LOGIN_INFO": "fixture-yt-renewed"}
+    tabs = {name: Mock(refresh=AsyncMock(return_value={}), close=AsyncMock()) for name in browser.SITES}
 
-    async def fetch(seeds):
-        assert seeds == dict(youtube=YOUTUBE, instagram=INSTAGRAM, threads=THREADS, facebook={})
+    async def fetch_youtube(seed):
+        assert seed == YOUTUBE
         current = yaml.safe_load(path.read_text())
         current["platforms"]["twitter"]["disable_parser_proxy"] = True
         path.write_text(yaml.safe_dump(current))
-        return {"youtube": new_yt, "instagram": {}, "threads": {"sessionid": "wrong", "ds_user_id": "99"}}
+        return new_yt
 
-    monkeypatch.setattr(refresh, "_browser", AsyncMock(side_effect=fetch))
-    results = asyncio.run(refresh.refresh_once(tmp_path, refresh.RefreshSettings()))
+    tabs["youtube"].refresh.side_effect = fetch_youtube
+    tabs["threads"].refresh.return_value = {"sessionid": "wrong", "ds_user_id": "99"}
+    results = asyncio.run(refresh.refresh_once(tmp_path, refresh.RefreshSettings(), tabs))
     assert results == dict(youtube="updated", instagram="session_unconfirmed",
                            threads="session_unconfirmed", facebook="missing_session")
     saved = yaml.safe_load(path.read_text())["platforms"]
@@ -75,11 +57,45 @@ def test_cycle_updates_only_verified_platforms_and_keeps_concurrent_settings(tmp
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
     assert stat.S_IMODE((tmp_path / "platform_config.before-cookie-refresh.yaml").stat().st_mode) == 0o600
 
-    fetch_again = AsyncMock(return_value={"youtube": new_yt})
-    monkeypatch.setattr(refresh, "_browser", fetch_again)
-    results = asyncio.run(refresh.refresh_once(tmp_path, refresh.RefreshSettings()))
+    tabs["youtube"].refresh = AsyncMock(return_value=new_yt)
+    results = asyncio.run(refresh.refresh_once(tmp_path, refresh.RefreshSettings(), tabs))
     assert results == dict(youtube="verified", instagram="cooldown", threads="cooldown", facebook="missing_session")
-    fetch_again.assert_awaited_once_with(dict(youtube=new_yt, instagram={}, threads={}, facebook={}))
+    tabs["youtube"].refresh.assert_awaited_once_with(new_yt)
+    tabs["instagram"].refresh.assert_awaited_once_with(INSTAGRAM)
+    tabs["threads"].refresh.assert_awaited_once_with(THREADS)
+    tabs["facebook"].refresh.assert_not_awaited()
+
+    new_instagram = INSTAGRAM | {"sessionid": "fresh-user-seed"}
+    saved["instagram"]["cookies"] = [_cookie(new_instagram)]
+    path.write_text(yaml.safe_dump({"platforms": saved}))
+    tabs["instagram"].refresh.return_value = new_instagram
+    outcomes = asyncio.run(refresh.refresh_once(tmp_path, refresh.RefreshSettings(), tabs))
+    assert outcomes["instagram"] == "verified"
+    tabs["instagram"].refresh.assert_awaited_with(new_instagram)
+
+
+def test_instagram_reloads_same_tab_and_accepts_rotated_and_manual_seeds(tmp_path, monkeypatch):
+    page = Mock(url=browser.SITES["instagram"].url, is_closed=Mock(return_value=False))
+    context = Mock(pages=[page], cookies=AsyncMock(return_value=[]), clear_cookies=AsyncMock(),
+                   add_cookies=AsyncMock())
+    rotated = INSTAGRAM | {"sessionid": "browser-rotation"}
+    manual = INSTAGRAM | {"sessionid": "operator-replacement"}
+    collect = AsyncMock(side_effect=[rotated, rotated, manual])
+    monkeypatch.setattr(browser, "_collect_cookies", collect)
+    marker = tmp_path / "input-state.json"
+    tab = browser.PersistentTab("instagram", context, marker)
+
+    async def exercise():
+        assert await tab.refresh(INSTAGRAM) == rotated
+        assert await tab.refresh(rotated) == rotated
+        assert context.add_cookies.await_count == 1
+        assert await tab.refresh(manual) == manual
+
+    asyncio.run(exercise())
+    assert [call.args[2] for call in collect.await_args_list] == [page, page, page]
+    assert [call.kwargs["reload"] for call in collect.await_args_list] == [False, True, False]
+    assert context.add_cookies.await_count == 2
+    assert "operator-replacement" not in marker.read_text()
 
 
 def test_session_gates_reject_login_pages_changed_accounts_and_missing_long_term_cookie():

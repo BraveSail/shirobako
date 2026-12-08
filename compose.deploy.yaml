@@ -12,11 +12,17 @@ services:
     network_mode: host
     env_file:
       - .env
+    environment:
+      COOKIE_REFRESH_PROFILE_DIR: /app/cookie-browser
     volumes:
       - ./data:/app/data
       - ./logs:/app/logs
+      - cookie-browser:/app/cookie-browser
     logging:
       driver: json-file
       options:
         max-size: 10m
         max-file: "3"
+
+volumes:
+  cookie-browser:

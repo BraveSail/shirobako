@@ -12,11 +12,41 @@ docker run --rm --network none --platform "$platform" --cap-drop ALL \
     -c 'import shutil; from yt_dlp import YoutubeDL; from yt_dlp.version import __version__; assert __version__ == "2026.11.23" and not shutil.which("yt-dlp")'
 
 # Match the production bot's default Docker capabilities for subprocess startup and scratch cleanup.
-# The worker drops to nobody and opens its four tabs with networking disabled.
-docker run --rm --network none --platform "$platform" --security-opt no-new-privileges \
+# Each platform opens its own persistent profile as nobody with networking disabled.
+docker run --rm -i --network none --platform "$platform" --security-opt no-new-privileges \
     -e API_ID=12345 -e API_HASH=00000000000000000000000000000000 -e BOT_TOKEN=12345:offline \
-    --entrypoint /app/.venv/bin/python "$image" \
-    -c 'import uvloop; from scripts.cookie_refresh_browser import SITES; from services.cookie_refresh import _browser; seeds = dict.fromkeys(SITES, {}); assert uvloop.run(_browser(seeds)) == seeds'
+    --entrypoint /app/.venv/bin/python "$image" - <<'PY'
+import asyncio
+import tempfile
+from pathlib import Path
+
+import uvloop
+from services.cookie_refresh import PersistentBrowser
+
+seeds = {
+    "youtube": {"LOGIN_INFO": "fixture", "SAPISID": "fixture"},
+    "instagram": {"ds_user_id": "12", "sessionid": "fixture"},
+    "threads": {"ds_user_id": "34", "sessionid": "fixture"},
+    "facebook": {"c_user": "56", "xs": "fixture"},
+}
+
+async def smoke():
+    with tempfile.TemporaryDirectory(prefix="browser-smoke-") as directory:
+        root = Path(directory)
+        root.chmod(0o711)
+        browsers = {platform: PersistentBrowser(platform, root) for platform in seeds}
+        try:
+            results = await asyncio.gather(*(worker.refresh(seeds[name]) for name, worker in browsers.items()))
+            assert results == [{}] * len(browsers)
+        finally:
+            await asyncio.gather(*(worker.close() for worker in browsers.values()))
+        for platform in seeds:
+            profiles = list((root / platform).iterdir())
+            assert len(profiles) == 1
+            assert (profiles[0] / "Default" / "Preferences").is_file()
+
+uvloop.run(smoke())
+PY
 
 # Keep the network boundary deterministic. The stub accepts the bot's SOCKS5
 # greeting on loopback and holds the connection while Docker runs its probe.

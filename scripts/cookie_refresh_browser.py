@@ -3,15 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
-import signal
+import os
 import sys
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
-    from playwright.async_api import Browser, BrowserContext, Page
+    from playwright.async_api import BrowserContext, Page
     from playwright.async_api._generated import SetCookieParam
 
 
@@ -91,9 +93,7 @@ def is_site_page(platform: str, url: str) -> bool:
     ) and _BLOCKED_PATHS.isdisjoint(parts.path.lower().replace(".", "/").split("/"))
 
 
-async def _visit(
-    platform: str, context: BrowserContext, page: Page, seeds: dict[str, str],
-) -> dict[str, str]:
+async def _seed_cookies(platform: str, context: BrowserContext, seeds: dict[str, str]) -> None:
     site = SITES[platform]
     cookies: list[SetCookieParam] = []
     for name, value in seeds.items():
@@ -108,16 +108,27 @@ async def _visit(
             })
     await context.add_cookies(cookies)
 
-    response = await page.goto(site.url, wait_until="domcontentloaded", timeout=55_000)
+
+async def _collect_cookies(
+    platform: str, context: BrowserContext, page: Page, seeds: dict[str, str], *, reload: bool = False,
+) -> dict[str, str]:
+    site = SITES[platform]
+    if reload:
+        response = await page.reload(wait_until="domcontentloaded", timeout=55_000)
+    else:
+        response = await page.goto(site.url, wait_until="domcontentloaded", timeout=55_000)
     if not response or not response.ok or not is_site_page(platform, page.url):
         return {}
     if platform == "youtube":
         await page.wait_for_function("() => window.ytcfg?.get?.('LOGGED_IN') === true", timeout=12_000)
-        # The existing host job visits the authenticated history page to renew the session.
-        response = await page.goto("https://www.youtube.com/feed/history", wait_until="domcontentloaded", timeout=35_000)
-        if not response or not response.ok or not is_site_page(platform, page.url):
-            return {}
-        await page.wait_for_function("() => window.ytcfg?.get?.('LOGGED_IN') === true", timeout=12_000)
+        # Keep the authenticated history tab open and reload it on later cycles.
+        if urlsplit(page.url).path.rstrip("/") != "/feed/history":
+            response = await page.goto(
+                "https://www.youtube.com/feed/history", wait_until="domcontentloaded", timeout=35_000,
+            )
+            if not response or not response.ok or not is_site_page(platform, page.url):
+                return {}
+            await page.wait_for_function("() => window.ytcfg?.get?.('LOGGED_IN') === true", timeout=12_000)
         domains = ["https://www.google.com/", site.url]
     else:
         await page.wait_for_function(_META_VIEWER, arg=seeds[site.identity], timeout=12_000)
@@ -135,43 +146,86 @@ async def _visit(
     return values if accepts_update(platform, seeds, values) else {}
 
 
-async def refresh_tabs(browser: Browser, seeds: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
-    from playwright.async_api import Error as PlaywrightError
+def seed_digest(seed: dict[str, str]) -> str:
+    return hashlib.sha256(json.dumps(seed, sort_keys=True).encode()).hexdigest()
 
-    async def refresh(platform: str) -> tuple[str, dict[str, str]]:
-        context = await browser.new_context(locale="en-US")
+
+class PersistentTab:
+    """Keep the browser's cookies and site storage between refreshes."""
+
+    def __init__(self, platform: str, context: BrowserContext, marker: Path) -> None:
+        self.platform = platform
+        self.context = context
+        self.marker = marker
+        self.page: Page | None = None
+        self.saved: dict[str, str] = json.loads(marker.read_text()) if marker.exists() else {}
+
+    def save_seed_state(self, state: dict[str, str]) -> None:
+        pending = self.marker.with_suffix(".tmp")
+        pending.write_text(json.dumps(state))
+        pending.replace(self.marker)
+        self.saved = state
+
+    async def refresh(self, seed: dict[str, str]) -> dict[str, str]:
+        digest = seed_digest(seed)
+        changed = digest not in self.saved.values()
+        first_visit = self.page is None or self.page.is_closed()
+        if first_visit:
+            self.page = next(iter(self.context.pages), None) or await self.context.new_page()
+        assert self.page is not None
+        # Chromium can drop session-only cookies when the browser process stops.
+        # Restore the last verified seed once on startup if the profile lost it.
+        restore = False
+        if first_visit and self.saved.get("verified") == digest:
+            urls = [SITES[self.platform].url]
+            if self.platform == "youtube":
+                urls.insert(0, "https://www.google.com/")
+            existing = {c["name"]: c["value"] for c in await self.context.cookies(urls)}
+            restore = not has_seed(self.platform, existing)
+        if changed or restore:
+            await self.context.clear_cookies()
+            await _seed_cookies(self.platform, self.context, seed)
+            if changed:
+                self.save_seed_state({"applied": digest})
+        reload = not (first_visit or changed) and is_site_page(self.platform, self.page.url)
+        fresh = await _collect_cookies(self.platform, self.context, self.page, seed, reload=reload)
+        if fresh:
+            state = {"applied": digest, "verified": seed_digest(fresh)}
+            if self.saved != state:
+                self.save_seed_state(state)
+        return fresh
+
+
+async def _run_profile(platform: str, profile: Path) -> None:
+    from playwright.async_api import Error as PlaywrightError
+    from playwright.async_api import async_playwright
+
+    async with async_playwright() as playwright:
+        context = await playwright.chromium.launch_persistent_context(
+            profile, executable_path="/usr/bin/chromium", locale="en-US",
+        )
         try:
-            page = await context.new_page()
-            if has_seed(platform, seeds[platform]):
-                return platform, await _visit(platform, context, page, seeds[platform])
-            return platform, {}
-        except PlaywrightError:
-            return platform, {}
+            tab = PersistentTab(platform, context, profile / "shirobako-cookie-state.json")
+            while line := await asyncio.to_thread(sys.stdin.buffer.readline, 256 * 1024 + 1):
+                seed = json.loads(line)
+                if not has_seed(platform, seed):
+                    raise ValueError("Invalid cookie seed")
+                try:
+                    result = await tab.refresh(seed)
+                except PlaywrightError:
+                    if not context.pages or tab.page is None or tab.page.is_closed():
+                        raise
+                    result = {}
+                print(json.dumps(result), flush=True)
         finally:
             await context.close()
 
-    return dict(await asyncio.gather(*(refresh(platform) for platform in seeds)))
-
-
-async def _run(seeds: dict[str, dict[str, str]]) -> dict[str, dict[str, str]]:
-    from playwright.async_api import async_playwright
-
-    # Gracefully close the browser when the parent stops or times out.
-    task = asyncio.current_task()
-    if task is not None:
-        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, task.cancel)
-    async with async_playwright() as playwright:
-        browser = await playwright.chromium.launch(executable_path="/usr/bin/chromium")
-        try:
-            return await refresh_tabs(browser, seeds)
-        finally:
-            await browser.close()
-
 
 def main() -> int:
+    os.umask(0o077)
     try:
-        seeds = json.loads(sys.stdin.buffer.read(256 * 1024 + 1))
-        print(json.dumps(asyncio.run(_run(seeds))))
+        platform, profile = sys.argv[1:]
+        asyncio.run(_run_profile(platform, Path(profile)))
     except (Exception, asyncio.CancelledError):
         # Browser errors can quote credentials and header values.
         return 1
