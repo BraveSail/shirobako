@@ -108,6 +108,10 @@ class LocalAPIError(RuntimeError):
         super().__init__(description)
 
 
+class LocalDeliveryUncertain(RuntimeError):
+    """The Local Bot API may have delivered a message without returning a receipt."""
+
+
 async def request(token: str, method: str, fields: dict[str, Any], files: dict[Path, str]) -> dict:
     url = f"{LOCAL_API}/bot{token}/{method}"
     async with AsyncSession(trust_env=False, curl_options={CurlOpt.NOPROXY: "*"}) as session:
@@ -119,11 +123,12 @@ async def request(token: str, method: str, fields: dict[str, Any], files: dict[P
                 for path, name in files.items():
                     form.addpart(name, local_path=path, filename=path.name,
                                  content_type=mimetypes.guess_type(path.name)[0] or "application/octet-stream")
-                resp = await session.post(url, multipart=form, allow_redirects=False, timeout=(10, 1800))
-                result = resp.json()
-            except (RequestsError, ValueError):
-                # The transport exception can include the token. A failed response may follow a successful send.
-                raise RuntimeError("Local Bot API response unavailable") from None
+                try:
+                    resp = await session.post(url, multipart=form, allow_redirects=False, timeout=(10, 1800))
+                    result = resp.json()
+                except (RequestsError, ValueError):
+                    # A transport exception can include the token in the request URL.
+                    raise LocalDeliveryUncertain("Local Bot API delivery could not be confirmed") from None
             finally:
                 form.close()
             if result.get("ok"):

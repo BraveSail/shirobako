@@ -335,7 +335,7 @@ async def handle_parse(req: ParseRequest) -> bool:
                     if links:
                         links.append(" · ")
                     links.append(RichTextUrl(f"GIF {index}", ref.url))
-            await send_rich_media(
+            return await send_rich_media(
                 sender,
                 parse_result,
                 [],
@@ -347,24 +347,22 @@ async def handle_parse(req: ParseRequest) -> bool:
                 reply_markup=None if req.spoiler_tag else build_gif_button(media_refs),
                 file_blocks=(InputRichBlockParagraph(links),) if links else (),
             )
-            return True
 
         if req.mode == ParseMode.RAW and result.processed_list:
-            await send_raw(
+            return await send_raw(
                 sender, result, reporter, _t=req.t_, custom_content=req.custom_content, spoiler_tag=req.spoiler_tag,
             )
-            return True
+
         if req.mode == ParseMode.ZIP and result.processed_list:
-            await send_zip(
+            return await send_zip(
                 sender, result, reporter, _t=req.t_, custom_content=req.custom_content, spoiler_tag=req.spoiler_tag,
             )
-            return True
 
         if isinstance(parse_result, RichTextParseResult):
             # 长文与普通结果共用富文本排版。
             await sender.typing()
             # 结果直接编辑进状态消息: 聊天里只留一条消息, 不新建也不删除
-            await send_rich_media(
+            return await send_rich_media(
                 sender,
                 parse_result,
                 result.processed_list,
@@ -375,14 +373,12 @@ async def handle_parse(req: ParseRequest) -> bool:
                 spoiler_tag=req.spoiler_tag,
                 cache_parse_result=orig_parse_result,
             )
-            return True
-
 
         if not result.processed_list:
             logger.debug("无媒体文件, 仅发送文本")
             await sender.typing()
 
-            await send_rich_media(
+            return await send_rich_media(
                 sender,
                 parse_result,
                 [],
@@ -393,7 +389,6 @@ async def handle_parse(req: ParseRequest) -> bool:
                 spoiler_tag=req.spoiler_tag,
                 cache_parse_result=orig_parse_result,
             )
-            return True
 
         logger.debug(f"开始上传媒体: media_count={len(result.processed_list)}")
         await reporter.report_result(parse_result, req.t_("上 传 中..."))
@@ -401,7 +396,7 @@ async def handle_parse(req: ParseRequest) -> bool:
             # 敏感内容的媒体打码在 send_rich_media 内部切到 blocks 路径 (官方 API 的
             # 富文本媒体块没有 spoiler, 只有 raw 的 PageBlockPhoto/Video 有)
             # 结果编辑进状态消息, 不再新建 + 删除
-            await send_rich_media(
+            return await send_rich_media(
                 sender,
                 parse_result,
                 result.processed_list,
@@ -412,7 +407,6 @@ async def handle_parse(req: ParseRequest) -> bool:
                 spoiler_tag=req.spoiler_tag,
                 cache_parse_result=orig_parse_result,
             )
-            return True
         except Exception as e:
             logger.exception(e)
             logger.error("上传失败, 以上为错误信息")

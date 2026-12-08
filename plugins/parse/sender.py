@@ -55,7 +55,7 @@ from plugins.parse.inline_rich import (
     extract_cache_media,
     rich_cache_entry,
 )
-from plugins.parse.local_media import LocalAPIError, post_media
+from plugins.parse.local_media import LocalAPIError, LocalDeliveryUncertain, post_media
 from plugins.parse.notes import ParseNote, append_content_blocks
 from repo.settings import SettingsConfig
 
@@ -233,7 +233,7 @@ async def send_raw(
     _t: PreLocaleSelector,
     custom_content: str | ParseNote = "",
     spoiler_tag: str = "",
-) -> None:
+) -> bool:
     """Raw 模式：将文件以原始文档形式上传。"""
     logger.debug("Raw 模式, 直接上传文件")
     display_result = result.display_result or result.parse_result
@@ -247,7 +247,7 @@ async def send_raw(
             else None
         )
         await sender.upload_document()
-        await send_rich_media(
+        return await send_rich_media(
             sender, display_result, [], _t=_t, custom_content=custom_content, reporter=reporter,
             spoiler_tag=spoiler_tag, reply_markup=markup,
             file_blocks=tuple(_original_file_blocks(result, attach_files=True)),
@@ -256,7 +256,7 @@ async def send_raw(
         logger.opt(exception=e).debug("详细堆栈")
         logger.error(f"Raw 模式上传失败: {e}")
         await reporter.report_error(_t("上传"), e)
-        return
+        return False
     finally:
         result.cleanup()
 
@@ -269,7 +269,7 @@ async def send_zip(
     _t: PreLocaleSelector,
     custom_content: str | ParseNote = "",
     spoiler_tag: str = "",
-) -> None:
+) -> bool:
     logger.debug("Zip 模式, 开始打包")
     display_result = result.display_result or result.parse_result
     archive_dir: Path | None = None
@@ -302,13 +302,13 @@ async def send_zip(
             logger.opt(exception=e).debug("详细堆栈")
             logger.error(f"打包失败: {e}")
             await reporter.report_error(_t("打包"), Exception("..."))
-            return
+            return False
         finally:
             result.cleanup()
 
         await reporter.report_result(display_result, _t("上 传 中..."))
         await sender.upload_document()
-        await send_rich_media(
+        return await send_rich_media(
             sender, display_result, [], _t=_t, custom_content=custom_content, reporter=reporter,
             spoiler_tag=spoiler_tag,
             file_blocks=(_file_block(pack_path), *_original_file_blocks(result, attach_files=False)),
@@ -317,6 +317,7 @@ async def send_zip(
         logger.opt(exception=e).debug("详细堆栈")
         logger.error(f"上传失败: {e}")
         await reporter.report_error(_t("上传"), e)
+        return False
     finally:
         if archive_dir is not None and not bs.debug_skip_cleanup:
             shutil.rmtree(archive_dir, ignore_errors=True)
@@ -396,6 +397,7 @@ async def send_rich_media(
 
     发送后把服务端返回的媒体 file_id 写回缓存 —— 下次同一链接零上传直发,
     inline 也能直接带媒体 (不用二次编辑)。
+    返回 True 表示所有批次均已确认交付；已报告的上传异常返回 False。
     """
     media_refs = to_list(parse_result.media)
     # 视频封面要本地文件: 富文本的 document 只带 id, 远端 cover 会被丢掉
@@ -433,7 +435,14 @@ async def send_rich_media(
     logger.debug(f"富文本(blocks): media={len(media_blocks)}, blocks={len(blocks)}")
     rich = InputRichMessage(blocks=blocks)
 
-    message = await _post_rich(sender, rich, reporter=reporter, reply_markup=reply_markup)
+    try:
+        message = await _post_rich(sender, rich, reporter=reporter, reply_markup=reply_markup)
+    except LocalDeliveryUncertain as exc:
+        if reporter is None:
+            raise
+        logger.warning("本地 Bot API 上传结果未确认: {}", exc)
+        await reporter.report_error(_t("上传"), exc, keep_result=True)
+        return False
     # Only the first batch replaces the status message. Overflow attachments
     # inherit the spoiler fold but do not repeat the body or reply keyboard.
     for attachments in batches:
