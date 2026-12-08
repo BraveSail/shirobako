@@ -55,6 +55,7 @@ from plugins.parse.inline_rich import (
     extract_cache_media,
     rich_cache_entry,
 )
+from plugins.parse.local_media import LocalAPIError, post_media
 from plugins.parse.notes import ParseNote, append_content_blocks
 from repo.settings import SettingsConfig
 
@@ -448,7 +449,9 @@ async def send_rich_media(
             return False
 
     if raw_url and media and not file_blocks:
-        cached_media = extract_cache_media(getattr(message, "rich_message", None))
+        cached_media = extract_cache_media(
+            message.get("rich_message") if isinstance(message, dict) else getattr(message, "rich_message", None)
+        )
         is_document = getattr(parse_result, "document", None) is not None
         # A document may display one downloaded image several times. The mapper
         # checks the order, identities and coverage; the old positional path
@@ -481,7 +484,7 @@ async def _post_rich(
     *,
     reporter: "MessageStatusReporter | None" = None,
     reply_markup: Ikm | None = None,
-) -> Message:
+) -> Message | dict:
     """发布富文本结果: 优先编辑状态消息, 不行再新建。
 
     编辑失败 (状态消息被用户手动删掉、内容被判为未变更等) 时退回新建 ——
@@ -503,6 +506,23 @@ async def _post_rich(
             except Exception as e:
                 logger.warning(f"编辑状态消息失败, 改为新建结果: {type(e).__name__}: {e}")
         return await sender.rich_message(rich_message=r, raise_cover_error=True, **markup_options)
+
+    if bs.local_media_bot_api:
+        target = reporter.final_message if reporter else None
+        try:
+            result = await post_media(sender, rich, target, reply_markup, bs.bot_token)
+        except LocalAPIError as exc:
+            if exc.code != 400 or not any(reason in str(exc).lower() for reason in (
+                "webpage_curl_failed", "failed to get http url content"
+            )):
+                raise
+            result = await post_media(sender, strip_video_cover(rich), target, reply_markup, bs.bot_token)
+        if result is not None:
+            # The HTTP receipt is authoritative. Never resend a delivered message for a cache read failure.
+            sent = Message(client=sender.cli, chat=sender.msg.chat, id=result["message_id"])
+            sender._delete_later(sent)
+            logger.info("Local Bot API delivered rich media: message_id={}", sent.id)
+            return result
 
     try:
         return await _send(rich)

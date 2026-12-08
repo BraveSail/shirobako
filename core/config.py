@@ -21,6 +21,7 @@ class BotSettings(BaseSettings):
     bot_token: str = Field(...)
     api_id: str = Field(...)
     api_hash: str = Field(...)
+    local_media_bot_api: bool = False
     bot_proxy: str | None = Field(default=None)
     data_path: Path = Field(default=Path("data"))
     language: str = Field(default="zh-hans")

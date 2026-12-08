@@ -219,6 +219,10 @@ class MessageStatusReporter(StatusReporter):
         """是否已经发出过状态消息 (noprogress 或首条发送失败时为 False)。"""
         return self._msg is not None
 
+    @property
+    def final_message(self) -> Message | None:
+        return self._msg
+
     async def finalize(
         self, rich_message: InputRichMessage, *, reply_markup: InlineKeyboardMarkup | None = None,
     ) -> Message | None:

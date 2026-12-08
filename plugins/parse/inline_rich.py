@@ -549,7 +549,7 @@ def _walk_rich_blocks(blocks: Sequence[Any] | None) -> Iterator[Any]:
     for block in blocks or ():
         yield block
         for attr in ("blocks", "items"):
-            children = getattr(block, attr, None)
+            children = block.get(attr) if isinstance(block, dict) else getattr(block, attr, None)
             if children is not None and not isinstance(children, (str, int)):
                 yield from _walk_rich_blocks(children if isinstance(children, (list, tuple)) else (children,))
 
@@ -1060,6 +1060,24 @@ def extract_cache_media(rich_message) -> list:
     from services.cache import CacheMedia, CacheMediaType
 
     found: list = _RenderedCacheMedia()
+
+    if isinstance(rich_message, dict):
+        for node in _walk_rich_blocks(rich_message.get("blocks")):
+            kind = node.get("type")
+            if kind not in ("photo", "video", "animation", "document"):
+                continue
+            media = node.get(kind)
+            if kind == "photo":
+                media = media[-1] if media else None
+            if not media or not media.get("file_id"):
+                continue
+            cover = None
+            if kind == "video":
+                sizes = media.get("cover") or []
+                thumb = sizes[-1] if sizes else (media.get("thumbnail") or {})
+                cover = thumb.get("file_id")
+            found.append(CacheMedia(type=CacheMediaType(kind), file_id=media["file_id"], cover_file_id=cover))
+        return found
 
     def _file_id(obj) -> str | None:
         """从一个 pyrogram 媒体对象上取 file_id(未绑 client 时可能为 None)。"""
