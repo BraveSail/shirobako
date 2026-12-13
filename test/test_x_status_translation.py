@@ -189,6 +189,62 @@ def test_quote_translates_independently_when_main_fails(source, backend, monkeyp
     assert source.x_status is initial
 
 
+@pytest.mark.parametrize(
+    ("source_language", "locale"),
+    [("zh", "zh-hans"), ("zh", "zh-hant"), ("ZH_cn", "zh-hans"), ("zh-Hant-TW", "zh-hant"),
+     ("ja", "ja-jp"), ("en-GB", "en-us")],
+)
+def test_same_language_needs_no_translation_client_or_cache(source_language, locale, monkeypatch):
+    status = XStatus(main=XPost((TextRun("Original"),), source_language=source_language))
+    source = MultimediaParseResult(x_status=status)
+    monkeypatch.setattr(translate, "_build_twitter_client", lambda: pytest.fail("unexpected translation client"))
+
+    assert asyncio.run(translate.translate_for_display(source, URL, locale)) is source
+
+
+@pytest.mark.parametrize("warm", [False, True])
+def test_chinese_reply_keeps_mention_and_translates_only_japanese_parent(backend, warm):
+    store, client = backend
+    main = XPost((TextRun("@user", "https://x.com/user"), TextRun(" 中文回复")), source_language="zh")
+    status = XStatus(
+        main=main,
+        reply=XPost((TextRun("日本語の投稿"),), source_language="ja"),
+        quoted=XPost((TextRun("中文引用"),), source_language="zh-Hans"),
+    )
+    result = MultimediaParseResult(
+        x_status=status, document=document_from_x(status), quote_ids={"reply": "200", "quoted": "300"},
+    )
+    if warm:
+        # A prior same-language translation dropped the leading mention.
+        key = cache_key("translate-runs", translate._RUNS_CACHE_VERSION, "100", "zh-cn")
+        store[key] = translate._RUNS_CACHE.dump_json((TextRun("中文回复"),)).decode()
+        entry = CacheEntry(parse_result=CacheParseResult(
+            x_status=status, document=result.document, quote_ids=result.quote_ids,
+        ))
+        shown = asyncio.run(translate.translate_cache_entry(entry, URL, LANG)).parse_result
+        assert entry.parse_result.x_status == status
+    else:
+        shown = asyncio.run(translate.translate_for_display(result, URL, LANG))
+
+    assert client.calls == [("200", "zh-cn")]
+    assert shown.x_status.main == main and shown.x_status.quoted == status.quoted
+    parent, body, quoted = shown.document.blocks
+    assert parent.children == (
+        Block("translation_note", language="ja"), Block("paragraph", role="x_body", runs=(TextRun("回复译文"),)),
+    )
+    assert body.runs == main.segments
+    assert quoted == result.document.blocks[-1]
+
+
+@pytest.mark.parametrize("source_language", ["zh-Hant", "zh-TW", "und", ""])
+def test_different_chinese_script_or_unknown_language_still_requests_translation(backend, source_language):
+    _, client = backend
+    status = XStatus(main=XPost((TextRun("原文"),), source_language=source_language))
+    shown = asyncio.run(translate.translate_for_display(MultimediaParseResult(x_status=status), URL, LANG))
+    assert client.calls == [("100", "zh-cn")]
+    assert shown.x_status.main.translated
+
+
 def test_same_text_with_different_runs_is_not_a_translation(backend):
     _, client = backend
     client.responses["100"] = ("same text", {})

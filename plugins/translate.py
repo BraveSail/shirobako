@@ -63,6 +63,7 @@ from parsehub.utils.helpers import SecretCookie, _quote_line
 from pydantic import TypeAdapter, ValidationError
 
 from core import pl_cfg
+from i18n import ISO639_MAP
 from log import logger
 from plugins.helpers import split_quote_blocks
 from services.redis_client import cache_key, get_optional, set_with_ttl
@@ -295,6 +296,17 @@ async def _translate_id_runs(client: Twitter, tweet_id: str, dst_lang: str) -> t
     return ()
 
 
+def _matches_target_language(source: str, dst_lang: str) -> bool:
+    """X 常只标 zh。明确标出简繁时，仍允许跨字形转换。"""
+    source = source.strip().lower().replace("_", "-")
+    if source.startswith("zh-"):
+        # zh-Hant-TW 等复合标签优先按书写系统匹配。
+        variant = ISO639_MAP.get("-".join(source.split("-")[:2]))
+        if variant:
+            return variant == ISO639_MAP.get(dst_lang)
+    return source.partition("-")[0] == dst_lang.partition("-")[0]
+
+
 async def _translate_x_status(
     status: XStatus, main_id: str, quote_ids: dict[str, str], dst_lang: str,
 ) -> XStatus:
@@ -304,7 +316,10 @@ async def _translate_x_status(
         ("reply", status.reply, str(quote_ids.get("reply") or "").strip()),
         ("quoted", status.quoted, str(quote_ids.get("quoted") or "").strip()),
     ):
-        if tweet_id and post is not None and not post.translated and _has_text(post.segments):
+        if not tweet_id or post is None or post.translated or not _has_text(post.segments):
+            continue
+        # 各帖独立判断，避免旧的同语种译文缓存覆盖原文和 @ 提及。
+        if not _matches_target_language(post.source_language, dst_lang):
             targets[role] = (tweet_id, post)
     if not targets:
         return status
@@ -491,7 +506,7 @@ async def apply_translation(parse_result: object, url: str, lang: str) -> bool:
 
     Returns:
         是否真的换成了译文（主帖或任一引用推文翻译成功即为 ``True``）。
-        ``False`` 表示平台都没给译文，正文保持原文 —— 调用方**不需要**额外处理，
+        ``False`` 表示无需翻译或未取得译文，正文保持原文 —— 调用方**不需要**额外处理，
         照常发原文即可（用户加的开关不该让消息发不出去）。
     """
     match = _TWEET_URL_RE.search(url)
