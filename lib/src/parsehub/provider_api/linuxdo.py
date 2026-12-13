@@ -43,8 +43,8 @@ TOPIC_API = "https://linux.do/t/topic/{topic_id}.json"
 #: 按 post id **精确**取指定楼层 —— 体积比楼层窗口小一个数量级 (实测单层 4.5KB vs 窗口 54KB)
 POSTS_API = "https://linux.do/t/{topic_id}/posts.json?post_ids[]={post_id}"
 
-# ⛔ **不要**用带楼层号的 ``/t/<id>/<n>.json``（那是"以该层为中心的 20 层窗口"）:
-# 它不给全部楼层、主楼常在窗口外, 且一次要下 50KB+。要哪一层就用 ``POSTS_API`` 按 id 取。
+# 单帖接口有时返回验证页，或删楼后 stream 下标错位。此时才按楼号取窗口，
+# 只合并需要的楼层，保留首次主题请求里的主楼和元数据。
 
 #: /t/topic/<id>[/<楼层>]、/t/<slug>/<id>[/<楼层>]、/t/<id>[/<楼层>]
 #: slug 不以数字开头, 否则 /t/2979226/11 会被误当成 slug=2979226、id=11
@@ -151,7 +151,7 @@ class LinuxDoTopic:
         # 需要的那一层若不在这 20 层里, 再按 id 精确取（见 ``_with_required_floors``）。
         #
         # 以前带楼层号时会请求 ``/t/<id>/<n>.json`` —— 那是"以该层为中心的 20 层窗口",
-        # 主楼在靠后的楼层里会落到窗口外, 而且一次多下 50KB。现在统一成"主题 + 按 id 取"。
+        # 主楼在靠后的楼层里会落到窗口外, 因此只用窗口补缺，不替换主题。
         api = TOPIC_API.format(topic_id=topic_id)
         try:
             async with http.AsyncClient(proxy=proxy, cookies=cookie, timeout=30) as client:
@@ -217,26 +217,45 @@ class LinuxDoTopic:
     async def _fetch_floor(
         cls, client: Any, payload: dict[str, Any], topic_id: str, floor: int
     ) -> list[dict[str, Any]]:
-        """取**某一层**的 posts —— **只走 ``posts.json?post_ids[]=<id>``**。
-
-        一次只回那一层 (实测 4.5KB), 是按 id 精确取, 不会顺带拖回一堆用不上的楼层。
-
-        取回来后**校验楼层号**: ``stream`` 的位置在话题删过层 (或被过滤) 时**会漂**,
-        那时按 id 取回来的是另一层 —— 宁可不要这一段上下文, 也不能把别人的话当成
-        "被回复的内容"渲染进引用块。
-        """
+        """优先按 id 取单帖。验证页、空结果或楼号错位时，按楼号取一次主题窗口。"""
         post_id = cls._post_id_for_floor(payload, floor)
-        if post_id is None:
-            raise LinuxDoError(f"话题的 stream 里没有第 {floor} 楼 (话题可能被删过层)")
-        response = await client.get(
-            POSTS_API.format(topic_id=topic_id, post_id=post_id),
-            headers={"Accept": "application/json"},
-        )
-        response.raise_for_status()
-        posts = (response.json().get("post_stream") or {}).get("posts") or []
-        if not any(p.get("post_number") == floor for p in posts):
-            raise LinuxDoError(f"第 {floor} 楼的 id 取回来的是别的楼层 (stream 位置漂了)")
-        return posts
+        if post_id is None and not 1 <= floor <= (payload.get("highest_post_number") or 0):
+            return []
+
+        window_url = f"{TOPIC_API.format(topic_id=topic_id)}?post_number={floor}"
+        urls = [window_url]
+        if post_id is not None:
+            urls.insert(0, POSTS_API.format(topic_id=topic_id, post_id=post_id))
+
+        for url in urls:
+            window = url == window_url
+            response = await client.get(url, headers={"Accept": "application/json"})
+            html = "text/html" in response.headers.get("content-type", "").lower()
+            challenge = response.headers.get("cf-mitigated") == "challenge"
+            if response.status_code in (200, 403) and (html or challenge):
+                if not window:
+                    continue
+                raise LinuxDoError(f"获取第 {floor} 楼时收到验证页面，可能需要完成 Cloudflare 验证")
+            if response.status_code >= 400:
+                raise LinuxDoError(f"获取第 {floor} 楼失败 (HTTP {response.status_code})")
+            try:
+                data = response.json()
+            except ValueError as exc:
+                raise LinuxDoError(f"获取第 {floor} 楼时返回的不是 JSON") from exc
+
+            stream = data.get("post_stream") if isinstance(data, dict) else None
+            posts = stream.get("posts") if isinstance(stream, dict) else None
+            if not isinstance(posts, list):
+                raise LinuxDoError(f"获取第 {floor} 楼时未返回帖子列表")
+            if window and str(data.get("id")) != topic_id:
+                raise LinuxDoError(f"获取第 {floor} 楼时返回的话题号不匹配")
+            matching = [p for p in posts if isinstance(p, dict) and str(p.get("topic_id", topic_id)) == topic_id]
+            target = next((p for p in matching if p.get("post_number") == floor), None)
+            if target is not None:
+                # 窗口可能已经含被回复的楼层，避免再请求一次。
+                needed = (1, floor, target.get("reply_to_post_number"))
+                return [p for p in matching if p.get("post_number") in needed]
+        return []
 
     @classmethod
     async def _with_required_floors(
@@ -256,8 +275,8 @@ class LinuxDoTopic:
         ``reply_to_post_number``, 而那个字段只有拿到了目标层才知道。
 
         用与主请求相同的条件 (proxy / cookie); 上下文层取不到只**记 warning**
-        (少一个上下文块, 总好过整条打不开); 目标层取不到则由 ``_from_payload``
-        报"话题里没有第 N 楼" —— 那是**必须**有的东西, 不能静默换一个层给用户。
+        (少一个上下文块, 总好过整条打不开)。目标层请求失败必须保留原因，
+        只有拿到有效结果却找不到该层，才由 ``_from_payload`` 报缺失。
         """
         stream = payload.get("post_stream") or {}
         posts: list[dict[str, Any]] = list(stream.get("posts") or [])
@@ -276,8 +295,8 @@ class LinuxDoTopic:
             if current is None:
                 try:
                     posts.extend(await cls._fetch_floor(client, payload, topic_id, wanted))
-                except Exception as e:  # noqa: BLE001
-                    logger.warning(f"linux.do 取第 {wanted} 楼失败: {e}")
+                except http.HTTPError as exc:
+                    raise LinuxDoError(f"获取第 {wanted} 楼时请求 linux.do 失败: {exc}") from exc
 
             # ② 上下文层 (主楼 + 被回复的层)
             current = next((p for p in posts if p.get("post_number") == wanted), None)

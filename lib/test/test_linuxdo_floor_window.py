@@ -12,8 +12,8 @@
 
     主请求 : /t/<topic_id>.json            -> 主题元数据 + stream + 前 20 层（1..20, 主楼在内）
     缺的层 : posts.json?post_ids[]=<id>     -> 只回那一层（实测 4.5KB）
-    不用   : /t/<id>/<n>.json               -> 以该层为中心的 20 层窗口（50KB+，且不含主楼）
-             /t/<id>/<n>.json?print=true    -> 打印端点，会被限流
+    补救   : 主题端点加 ?post_number=<n>    -> 单帖被验证页拦下或楼号错位时才取窗口
+    不用   : /t/<id>/<n>.json?print=true    -> 打印端点，会被限流
 
 **为什么主楼不再是问题**：主题端点总给**前 20 层**，主楼一定在里面 —— 不管分享的是第几楼。
 需要另取的只剩**目标层本身**（可能是第 24、50 楼）和**被回复的层**（也可能在 20 楼之后）。
@@ -28,6 +28,9 @@ import asyncio
 import json
 from pathlib import Path
 
+import pytest
+
+from parsehub.parsers.parser.linuxdo import LinuxDoParser
 from parsehub.provider_api import linuxdo as linuxdo_mod
 from parsehub.provider_api.linuxdo import LinuxDoError, LinuxDoTopic
 
@@ -134,13 +137,14 @@ def test_a_floor_past_the_stream_has_no_id():
     assert LinuxDoTopic._post_id_for_floor(payload, 24) is None
 
 
-# ---------------------------------------------------------------- 网络（只有 posts.json）
+# ---------------------------------------------------------------- 网络（单帖与按楼号补取）
 
 
 class _FakeResponse:
     def __init__(self, payload: dict, status: int = 200):
         self._payload = payload
         self.status_code = status
+        self.headers = {"content-type": "application/json"}
 
     def json(self) -> dict:
         return self._payload
@@ -151,7 +155,7 @@ class _FakeResponse:
 
 
 class _FakeClient:
-    """假的 ``http.AsyncClient``：只认 ``posts.json?post_ids[]=<id>``，按 id 反查楼层。"""
+    """按 id 反查楼层，窗口请求则按楼号匹配。"""
 
     def __init__(self, *, topic: dict | None = None, wrong_floor: bool = False, status: int = 200):
         self.topic = topic or _topic()
@@ -171,6 +175,9 @@ class _FakeClient:
 
     async def get(self, url: str, **_kwargs) -> _FakeResponse:
         self.requested.append(url)
+        if "?post_number=" in url:
+            number = int(url.rsplit("=", 1)[-1])
+            return _FakeResponse({"id": int(TOPIC_ID), **_layer(number + int(self.wrong_floor))})
         post_id = int(url.rsplit("=", 1)[-1])
         floor = self.stream.index(post_id) + 1 if post_id in self.stream else None
         if floor is None:
@@ -183,6 +190,90 @@ class _FakeClient:
 
 def _patch_client(monkeypatch, fake: _FakeClient) -> None:
     monkeypatch.setattr(linuxdo_mod.http, "AsyncClient", fake)
+
+
+def _challenge(status=403):
+    response = _FakeResponse({}, status)
+    response.headers = {"content-type": "text/html; charset=UTF-8"}
+    if status == 403:
+        response.headers["cf-mitigated"] = "challenge"
+    return response
+
+
+def _responses(monkeypatch, *responses):
+    client = _FakeClient()
+    queue = iter(responses)
+
+    async def get(url, **_kwargs):
+        client.requested.append(url)
+        return next(queue)
+
+    monkeypatch.setattr(client, "get", get)
+    _patch_client(monkeypatch, client)
+    return client.requested
+
+
+@pytest.mark.parametrize("status", [403, 200])
+def test_shared_floor_survives_a_challenged_post_lookup(monkeypatch, status):
+    topic = {"id": 3345508, "post_stream": {"stream": [*range(1, 28), 25977096], "posts": [
+        {"post_number": 1, "username": "op", "cooked": "<p>opening</p>"},
+    ]}}
+    window = {"id": 3345508, "post_stream": {"posts": [
+        {"post_number": 27, "username": "other", "cooked": "<p>wrong</p>"},
+        {"post_number": 28, "id": 25977096, "username": "target", "cooked": "<p>expected</p>"},
+        {"post_number": 29, "username": "other", "cooked": "<p>wrong</p>"},
+    ]}}
+    requested = _responses(monkeypatch, _FakeResponse(topic), _challenge(status), _FakeResponse(window))
+    result = asyncio.run(LinuxDoParser().parse("https://linux.do/t/topic/3345508/28?u=libc.so.6"))
+    assert requested == [
+        "https://linux.do/t/topic/3345508.json",
+        "https://linux.do/t/3345508/posts.json?post_ids[]=25977096",
+        "https://linux.do/t/topic/3345508.json?post_number=28",
+    ]
+    assert result.position_label == "#28"
+    assert result.author_handle == "target"
+    assert "· #1" in result.markdown_content and "opening" in result.markdown_content
+    assert "expected" in result.markdown_content and "wrong" not in result.markdown_content
+
+
+def test_challenged_window_reports_the_actual_failure(monkeypatch):
+    requested = _responses(monkeypatch, _FakeResponse(_topic()), _challenge(), _challenge())
+    with pytest.raises(LinuxDoError, match="第 28 楼.*Cloudflare"):
+        asyncio.run(LinuxDoTopic.parse(f"https://linux.do/t/{TOPIC_ID}/28"))
+    assert len(requested) == 3
+
+
+def test_invalid_window_does_not_claim_the_floor_is_missing(monkeypatch):
+    _responses(monkeypatch, _FakeResponse(_topic()), _challenge(), _FakeResponse({"errors": ["unavailable"]}))
+    with pytest.raises(LinuxDoError, match="第 28 楼.*未返回帖子列表"):
+        asyncio.run(LinuxDoTopic.parse(f"https://linux.do/t/{TOPIC_ID}/28"))
+
+
+@pytest.mark.parametrize("topic_id, floor", [(1234, 24), (int(TOPIC_ID), 25)])
+def test_unrelated_window_never_substitutes_another_post(monkeypatch, topic_id, floor):
+    window = {"id": topic_id, **_layer(floor)}
+    requested = _responses(monkeypatch, _FakeResponse(_topic()), _challenge(), _FakeResponse(window))
+    with pytest.raises(LinuxDoError, match="第 24 楼"):
+        asyncio.run(LinuxDoTopic.parse(f"https://linux.do/t/{TOPIC_ID}/24"))
+    assert len(requested) == 3
+
+
+def test_shifted_stream_uses_the_exact_floor_and_reuses_its_context(monkeypatch):
+    window = _fixture("linuxdo_floor_24.json")
+    requested = _responses(monkeypatch, _FakeResponse(_topic()), _FakeResponse(_layer(35)), _FakeResponse(window))
+    result = asyncio.run(LinuxDoTopic.parse(f"https://linux.do/t/{TOPIC_ID}/34"))
+    assert result.post_number == 34
+    assert "· #1" in result.markdown_content and "· #26" in result.markdown_content
+    assert len(requested) == 3
+    assert requested[-1].endswith("?post_number=34")
+
+
+def test_failed_optional_context_keeps_target(monkeypatch):
+    requested = _responses(monkeypatch, _FakeResponse(_topic()), _FakeResponse(_layer(34)), _challenge(), _challenge())
+    result = asyncio.run(LinuxDoTopic.parse(f"https://linux.do/t/{TOPIC_ID}/34"))
+    assert result.post_number == 34
+    assert "· #1" in result.markdown_content and "· #26" not in result.markdown_content
+    assert len(requested) == 4
 
 
 def _fill(monkeypatch, payload: dict, post_number: str, *, fake: _FakeClient | None = None) -> dict:
@@ -263,24 +354,27 @@ def test_a_wrong_floor_from_the_id_request_is_dropped(monkeypatch):
     assert _floors(payload) == _floors(_topic()), "原 payload 应原样保留"
 
 
-def test_a_rejected_request_does_not_break_the_parse(monkeypatch):
-    """请求被拒（429 / 422 等）→ 只记 warning，不抛错"""
-    client = _FakeClient(status=429)
-    payload = _fill(monkeypatch, _topic(), "34", fake=client)
+@pytest.mark.parametrize("status", [403, 429, 503])
+def test_target_http_error_is_not_reported_as_a_missing_floor(monkeypatch, status):
+    """JSON 拒绝、限流和服务端错误不追加窗口请求。"""
+    client = _FakeClient(status=status)
+    payload = _topic()
+    with pytest.raises(LinuxDoError, match=f"第 34 楼.*HTTP {status}"):
+        _fill(monkeypatch, payload, "34", fake=client)
+    assert len(client.requested) == 1
+    assert _floors(payload) == _floors(_topic())
 
-    assert _floors(payload) == _floors(_topic()), "原 payload 应原样保留"
 
-
-def test_an_absent_id_does_not_send_a_request(monkeypatch):
-    """拿不到 id（stream 太短）→ 不发无用的请求，那一层就当缺"""
+def test_a_short_stream_uses_the_floor_number(monkeypatch):
+    """删楼后 stream 过短，但最高楼号仍包含目标时直接按楼号取。"""
     payload = _topic()
     payload["post_stream"]["stream"] = []
     client = _FakeClient(topic=payload)
     _patch_client(monkeypatch, client)
 
     result = asyncio.run(LinuxDoTopic._with_required_floors(payload, TOPIC_ID, "24"))
-    assert client.requested == [], f"没有 id 就别发: {client.requested}"
-    assert 24 not in _floors(result)
+    assert client.requested == [f"https://linux.do/t/topic/{TOPIC_ID}.json?post_number=24"]
+    assert 24 in _floors(result)
 
 
 # ---------------------------------------------------------------- 端到端（真实 fixture）
@@ -319,7 +413,9 @@ def test_a_reply_renders_both_context_blocks(monkeypatch):
 
 def test_a_floor_that_cannot_be_fetched_is_an_error(monkeypatch):
     """目标层始终取不到 → ``_from_payload`` 报错（不能静默换一层给用户）"""
-    payload = _fill(monkeypatch, _topic(), "99")
+    client = _FakeClient()
+    payload = _fill(monkeypatch, _topic(), "99", fake=client)
+    assert client.requested == []
     try:
         LinuxDoTopic._from_payload(payload, TOPIC_ID, post_number="99")
     except LinuxDoError as exc:
@@ -329,6 +425,4 @@ def test_a_floor_that_cannot_be_fetched_is_an_error(monkeypatch):
 
 
 if __name__ == "__main__":
-    import pytest
-
     raise SystemExit(pytest.main([__file__, "-q"]))
