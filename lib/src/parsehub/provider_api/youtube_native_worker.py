@@ -1,4 +1,4 @@
-"""The bot's cancellable worker. Calls yt_dlp as a library, not its CLI."""
+"""Cancellable YouTube worker for googlevideo and the yt-dlp library."""
 import json
 import sys
 from contextlib import suppress
@@ -12,6 +12,7 @@ from yt_dlp.utils import DownloadError as YtDlpError
 from yt_dlp.utils import download_range_func
 
 from ..errors import ParseError
+from .youtube_diagnostics import failure_reason, trace_requests
 from .youtube_native import (
     DOWNLOAD_SIZE_FILE,
     LIVE_FORMAT,
@@ -34,12 +35,16 @@ class _ReportDownloadSize(PostProcessor):
         return [], info
 
 
-def download(payload: dict[str, Any], *, timing: dict[str, float] | None = None) -> str:
+def download(
+    payload: dict[str, Any], *, timing: dict[str, float] | None = None,
+    diagnostics: dict[str, Any] | None = None,
+) -> str:
     video_id = payload["id"]
     seconds = payload["live_seconds"]
     if not isinstance(video_id, str) or not VIDEO_ID.fullmatch(video_id) or seconds not in (0, 15):
         return "unavailable"
     log = LibraryLog()
+    failure = ""
     mismatch = False
 
     def match(info: dict[str, Any], *, incomplete: bool = False) -> str | None:
@@ -67,6 +72,8 @@ def download(payload: dict[str, Any], *, timing: dict[str, float] | None = None)
     setup_start = monotonic_ns()
     try:
         with YoutubeDL(options) as ydl:
+            if diagnostics is not None:
+                trace_requests(ydl, diagnostics)
             add_session(ydl, payload.get("cookie"))
             if not seconds and payload.get("report_size"):
                 ydl.add_post_processor(_ReportDownloadSize(), when="before_dl")
@@ -82,8 +89,14 @@ def download(payload: dict[str, Any], *, timing: dict[str, float] | None = None)
             finally:
                 if timing is not None:
                     timing["extract_call_ms"] = (monotonic_ns() - extract_start) / 1_000_000
-    except (YtDlpError, ValueError, OSError):
+    except (YtDlpError, ValueError, OSError) as exc:
+        failure = failure_reason(exc)
         info = None
+    if diagnostics is not None:
+        if mismatch or (info and info.get("id") != video_id):
+            diagnostics["reason"] = "mismatch"
+        elif failure or log.refused or not info:
+            diagnostics["reason"] = failure or ("refused" if log.refused else "empty")
     if mismatch:
         return "not-live" if seconds else "unavailable"
     if log.refused or not info or info.get("id") != video_id:
@@ -110,7 +123,17 @@ def main() -> int:
             reply = {"kind": "ok", "metadata": _probe(
                 payload["id"], payload.get("cookie"), payload.get("proxy"), timing=timing)}
         elif payload["action"] == "download":
-            reply = {"kind": download(payload, timing=timing)}
+            diagnostics: dict[str, Any] = {}
+            from .youtube_sabr import download_vod
+
+            if not isinstance(payload.get("id"), str) or not VIDEO_ID.fullmatch(payload["id"]):
+                raise ValueError("invalid video ID")
+            kind = download_vod(payload, diagnostics, timing)
+            if kind is None:
+                kind = download(payload, timing=timing, diagnostics=diagnostics)
+            reply = {"kind": kind}
+            if reply["kind"] == "unavailable":
+                reply["diagnostics"] = diagnostics
         else:
             reply = {"kind": "unavailable"}
     except (TypeError, KeyError, ValueError, OSError, YtDlpError, ParseError):

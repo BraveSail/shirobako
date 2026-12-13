@@ -29,7 +29,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         curl unzip ca-certificates chromium \
     && rm -rf /var/lib/apt/lists/*
 
-# Bun is the JS runtime for the pinned yt_dlp library and its EJS dependency.
+# Bun is the JS runtime for googlevideo and the pinned yt_dlp EJS dependency.
 # 单文件静态二进制，官方 release 直下 —— 版本与 sha256 都钉死（构建可复现）。
 # 校验和取自 bun-v1.4.3 的 SHASUMS256.txt；升级时两处一起改。
 # ⚠️ 必须在上面 apt 装完 curl/unzip 之后 —— slim 基础镜像里没有它们。
@@ -52,9 +52,14 @@ RUN set -eux; \
     rm -rf /tmp/bun.zip /tmp/bunpkg; \
     bun --version
 
+COPY tools/yt-sabr/package.json tools/yt-sabr/bun.lock /app/tools/yt-sabr/
+RUN --mount=type=cache,target=/root/.bun/install/cache \
+    cd /app/tools/yt-sabr && bun install --frozen-lockfile --production --ignore-scripts
+
 FROM build AS functional-test
 
 COPY --from=bun-runtime /usr/local/bin/bun /usr/local/bin/bun
+COPY --from=bun-runtime /app/tools/yt-sabr/node_modules ./tools/yt-sabr/node_modules
 # FFmpeg includes ffprobe. Keep these tools and the dev/CLI deps out of runtime.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         ffmpeg git media-types \

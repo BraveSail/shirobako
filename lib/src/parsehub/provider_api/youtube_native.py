@@ -23,6 +23,7 @@ from yt_dlp.globals import plugin_dirs
 from ..errors import DownloadError, DownloadRefused, ParseError
 from ..types.callback import ProgressUnit
 from ..types.media_file import VideoFile
+from .youtube_diagnostics import error_detail
 
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}\Z")
 REFUSAL = re.compile(
@@ -139,6 +140,10 @@ async def probe_standard_video(video_id: str, *, cookie: str | None, proxy: str 
         return info
 
 
+class _WorkerTimeout(DownloadError):
+    pass
+
+
 async def _run(
     *args: str, cwd: Path, timeout: int, env: dict[str, str] | None = None, data: bytes | None = None,
 ) -> tuple[int, bytes, bytes]:
@@ -167,7 +172,7 @@ async def _run(
             pass
         if isinstance(exc, asyncio.CancelledError):
             raise
-        raise DownloadError("YouTube 下载进程超时。") from None
+        raise _WorkerTimeout(f"YouTube 进程超时（{timeout} 秒）。") from None
     assert proc.returncode is not None
     return proc.returncode, out or b"", err or b""
 
@@ -177,10 +182,11 @@ async def _worker(folder: Path, timeout: int, **request: Any) -> dict[str, Any]:
         "PATH", "SYSTEMROOT", "WINDIR", "TMP", "TEMP", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR", "LANG", "LC_ALL",
     }}
     home = str(folder)
-    env.update(HOME=home, XDG_CACHE_HOME=home, XDG_CONFIG_HOME=home)
+    env.update(PARSEHUB_DUMP_RAW="0", HOME=home, XDG_CACHE_HOME=home, XDG_CONFIG_HOME=home)
     start = monotonic_ns()
     request["_dispatch_ns"] = start
     outcome = "interrupted"
+    detail = ""
     timing: Any = {}
     try:
         code, out, _ = await _run(
@@ -198,7 +204,15 @@ async def _worker(folder: Path, timeout: int, **request: Any) -> dict[str, Any]:
         kind = result.get("kind")
         if kind in ("ok", "not-live", "unavailable"):
             outcome = kind
+        result.pop("detail", None)
+        diagnostics = result.pop("diagnostics", None)
+        if outcome == "unavailable" and (detail := error_detail(diagnostics)):
+            result["detail"] = detail
         return result
+    except _WorkerTimeout:
+        outcome = "worker_timeout"
+        detail = f"timeout={timeout}s"
+        raise
     finally:
         # Fixed names and finite numbers only: never log raw worker stderr, payload,
         # player responses, JS challenges, media URLs or credentials.
@@ -206,10 +220,12 @@ async def _worker(folder: Path, timeout: int, **request: Any) -> dict[str, Any]:
         if isinstance(timing, dict):
             for key in ("worker_start_ms", "worker_total_ms", "operation_ms", "library_setup_ms", "extract_call_ms",
                         "initial_ms", "webpage_ms", "initial_data_ms", "player_ms", "formats_ms", "ejs_ms",
-                        "manifest_ms", "deferred"):
+                        "manifest_ms", "deferred", "sabr_ms", "sabr_video_itag", "sabr_audio_itag"):
                 value = timing.get(key)
                 if type(value) in (int, float) and 0 <= value <= 1_000_000:
                     fields.append(f"{key}={value:.3f}".rstrip("0").rstrip("."))
+        if detail:
+            fields.append(detail.replace("\n", " | "))
         action = request.get("action")
         logger.bind(name="YouTube").info(
             "youtube_worker_timing action={} outcome={} parent_ms={:.3f} {}",
@@ -304,11 +320,14 @@ async def download_standard_video(
     # needed to cancel/reap the library and its FFmpeg descendants together.
     with TemporaryDirectory(prefix=".youtube-", dir=output_dir) as work:
         folder = Path(work)
+        limit = 32 if live_seconds else 120
         try:
             info, downloaded = await _download_worker(
-                folder, 32 if live_seconds else 120, progress, action="download", id=video_id,
+                folder, limit, progress, action="download", id=video_id,
                 live_seconds=live_seconds, cookie=cookie, proxy=proxy,
             )
+        except _WorkerTimeout:
+            raise DownloadRefused(f"YouTube 下载进程整体超时（{limit} 秒）。", source_url=watch) from None
         except DownloadError:
             raise DownloadRefused("YouTube 下载未完成，未自动重试。", source_url=watch) from None
         if info.get("kind") != "ok":
@@ -316,6 +335,8 @@ async def download_standard_video(
             why = {"not-live":"直播已结束或尚未开始，没有下载回放。",
                  "unavailable":"YouTube 未向当前会话提供可下载的媒体。"}.get(
                      kind if isinstance(kind, str) else "", "YouTube 下载未完成，未自动重试。")
+            if kind == "unavailable" and info.get("detail"):
+                why = f"YouTube 下载失败\n{info['detail']}"
             raise DownloadRefused(why, source_url=watch)
         clips = [p for p in folder.glob("capture.*") if p.suffix in {".mp4", ".webm", ".mkv", ".mov"}]
         if len(clips) != 1 or clips[0].is_symlink() or not clips[0].is_file() or not clips[0].stat().st_size:

@@ -31,6 +31,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         curl unzip ca-certificates chromium \
     && rm -rf /var/lib/apt/lists/*
 
+COPY --from=oven/bun:1.4.3@sha256:ec06c3b6cea04192ae6770c434f668ca41d343ad19fa6472216c7b48be39c598 /usr/local/bin/bun /usr/local/bin/bun
+COPY tools/yt-sabr/package.json tools/yt-sabr/bun.lock /app/tools/yt-sabr/
+RUN --mount=type=cache,target=/root/.bun/install/cache \
+    cd /app/tools/yt-sabr && bun install --frozen-lockfile --production --ignore-scripts
+
 ENV PATH="/app/.venv/bin:$PATH"
 ENV LD_PRELOAD=libjemalloc.so.2
 

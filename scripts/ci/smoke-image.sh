@@ -11,6 +11,21 @@ docker run --rm --network none --platform "$platform" --cap-drop ALL \
     --security-opt no-new-privileges --entrypoint /app/.venv/bin/python "$image" \
     -c 'import shutil; from yt_dlp import YoutubeDL; from yt_dlp.version import __version__; assert __version__ == "2026.11.23" and not shutil.which("yt-dlp")'
 
+# Exercise the pinned SABR library and helper offline on both architectures.
+docker run --rm -i --network none --platform "$platform" --cap-drop ALL \
+    --security-opt no-new-privileges -w /app/tools/yt-sabr --entrypoint sh "$image" -eu - <<'SH'
+test "$(bun --version)" = "1.4.3"
+test -s sabr.mjs
+bun -e '
+    import { SabrStream } from "googlevideo/sabr-stream";
+    import { buildSabrFormat } from "googlevideo/utils";
+    const { version } = await Bun.file("./node_modules/googlevideo/package.json").json();
+    if (version !== "5.2.0" || typeof SabrStream !== "function" || typeof buildSabrFormat !== "function")
+        throw new Error("Unexpected googlevideo version or API");
+'
+bun test
+SH
+
 # Match the production bot's default Docker capabilities for subprocess startup and scratch cleanup.
 # Each platform opens its own persistent profile as nobody with networking disabled.
 docker run --rm -i --network none --platform "$platform" --security-opt no-new-privileges \
