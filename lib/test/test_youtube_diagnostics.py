@@ -8,20 +8,13 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from requests.exceptions import ConnectTimeout, ReadTimeout
-from yt_dlp import YoutubeDL
-from yt_dlp.networking.common import Request, Response
-from yt_dlp.networking.exceptions import HTTPError, TransportError
-from yt_dlp.utils import DownloadError as YtDlpError
-
 from parsehub.errors import DownloadRefused
 from parsehub.provider_api import youtube_native as native
 from parsehub.provider_api import youtube_native_worker as worker
+from parsehub.provider_api import youtube_sabr as sabr
 
 VIDEO = "qs4j3lmp0tQ"
 WATCH = f"https://www.youtube.com/watch?v={VIDEO}"
-PLAYER = "https://www.youtube.com/youtubei/v1/player?key=secret"
-MEDIA = "https://media.invalid/videoplayback?sig=secret"
 
 
 @pytest.fixture
@@ -34,26 +27,17 @@ def logs(monkeypatch):
     return lines
 
 
-def run_in_process(monkeypatch, extract, send):
-    """Keep real worker.main, JSON transport and parent validation. Replace only I/O."""
-    class OfflineDL(YoutubeDL):
-        def urlopen(self, request):
-            return send(request)
-
-        def extract_info(self, url, *, download):
-            assert download and url == WATCH
-            return extract(self)
-
+def run_in_process(monkeypatch):
+    """Exercise real worker JSON and parent validation without starting a process."""
     async def dispatch(*args, data, **kwargs):
         assert args[-1] == "parsehub.provider_api.youtube_native_worker"
         out = io.StringIO()
         with monkeypatch.context() as patch, redirect_stdout(out):
             patch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(data)))
-            status = worker.main()
+            status = await asyncio.to_thread(worker.main)
         assert "secret" not in out.getvalue()
         return status, out.getvalue().encode(), b"secret stderr"
 
-    monkeypatch.setattr(worker, "YoutubeDL", OfflineDL)
     monkeypatch.setattr(native, "_run", dispatch)
 
 
@@ -68,52 +52,43 @@ def refused(tmp_path, seconds=0):
     return caught.value.reason
 
 
-def deny(request):
-    raise HTTPError(Response(io.BytesIO(), request.url, {}, status=403, reason="secret"))
-
-
-def test_three_denied_player_requests_reach_log_and_notice(monkeypatch, tmp_path, logs):
-    def extract(ydl):
-        for client in ("7", "56", "1"):
-            headers = {"X-YouTube-Client-Name": client, "Authorization": "secret"}
-            with pytest.raises(HTTPError):
-                ydl.urlopen(Request(PLAYER, data=b"secret", headers=headers))
-        raise YtDlpError("No video formats found: secret")
-
-    run_in_process(monkeypatch, extract, deny)
+@pytest.mark.parametrize(("reply", "expected"), [
+    ({"kind": "http", "status": 403}, "HTTP 403"),
+    ({"kind": "http", "status": 429}, "HTTP 429"),
+    ({"kind": "network", "error": "TimeoutError"}, "TimeoutError"),
+    ({"kind": "stream", "error": "ECONNRESET"}, "读取响应体 ECONNRESET"),
+])
+def test_sabr_failure_reaches_log_and_notice_once(monkeypatch, tmp_path, logs, reply, expected):
+    run_in_process(monkeypatch)
+    monkeypatch.setattr(sabr, "_HELPER", Mock(is_file=Mock(return_value=True)))
+    monkeypatch.setattr(sabr.shutil, "which", lambda name: name)
+    prepare = AsyncMock(return_value={"url": "https://cdn.invalid?sig=secret"})
+    monkeypatch.setattr(sabr, "_prepare", prepare)
+    result = SimpleNamespace(returncode=1, stdout=json.dumps(reply | {"ms": 1230, "raw": "secret"}))
+    command = Mock(return_value=result)
+    monkeypatch.setattr(sabr.subprocess, "run", command)
     reason = refused(tmp_path)
+    command.assert_called_once()
     assert len(logs) == 1 and "outcome=unavailable" in logs[0]
     for text in (reason, logs[0]):
-        assert text.count("HTTP 403") == 3 and "secret" not in text
-        for client in ("TVHTML5", "WEB_EMBEDDED_PLAYER", "WEB"):
-            assert f"POST /youtubei/v1/player [{client}]" in text
+        assert text.count("POST /videoplayback [SABR]") == 1
+        assert expected in text and "1.23s" in text and "secret" not in text
 
 
-@pytest.mark.parametrize("phase", ["open", "read"])
-def test_network_timeout_identifies_request_and_phase(monkeypatch, tmp_path, logs, phase):
-    def send(request):
-        if phase == "open":
-            raise TransportError(cause=ConnectTimeout("secret"))
-        response = Response(io.BytesIO(), request.url, {})
-        response.read = Mock(side_effect=TransportError(cause=ReadTimeout("secret")))
-        return response
-
-    def extract(ydl):
-        with pytest.raises(TransportError):
-            ydl.urlopen(Request(MEDIA)).read(1024)
-        raise YtDlpError("secret: unable to download")
-
-    run_in_process(monkeypatch, extract, send)
-    reason = refused(tmp_path)
-    for text in (reason, logs[0]):
-        assert "GET /videoplayback" in text and "secret" not in text
-        assert ("读取响应体 ReadTimeout" if phase == "read" else "ConnectTimeout") in text
-        assert "整体超时" not in text
+@pytest.mark.parametrize("error", ["ConnectTimeout", "ReadTimeout"])
+def test_watch_timeout_names_the_request_without_raw_text(monkeypatch, error):
+    exc = type(error, (sabr.video.http.HTTPError,), {})("secret")
+    monkeypatch.setattr(sabr.video, "_fetch_watch_page", AsyncMock(side_effect=exc))
+    diagnostics = {}
+    assert asyncio.run(sabr._prepare(VIDEO, None, diagnostics)) == "unavailable"
+    text = native.error_detail(diagnostics)
+    assert "GET /watch [WEB]" in text and error in text and "secret" not in text
+    assert ("读取响应体" in text) == (error == "ReadTimeout")
 
 
 @pytest.mark.parametrize("field", range(6))
 def test_parent_rejects_untrusted_worker_fields(monkeypatch, tmp_path, logs, field):
-    safe = ["GET", "/watch", "", "open", 429, 250]
+    safe = ["GET", "/watch", "WEB", "open", 429, 250]
     unsafe = safe.copy()
     unsafe[field] = "secret"
     payload = {"kind": "unavailable", "detail": "secret", "timing": {"initial_ms": "secret"},
@@ -135,13 +110,33 @@ def test_worker_deadline_is_not_an_http_timeout(monkeypatch, tmp_path, logs, sec
     assert "outcome=worker_timeout" in logs[0] and f"timeout={limit}s" in logs[0]
 
 
-def test_recovered_request_does_not_mark_success_as_failed(monkeypatch, tmp_path, logs):
-    def extract(ydl):
-        with pytest.raises(HTTPError):
-            ydl.urlopen(Request(PLAYER))
-        return {"id": VIDEO, "live_status": "not_live"}
+def test_total_deadline_identifies_last_media_request_without_claiming_it_timed_out(monkeypatch, tmp_path, logs):
+    async def delayed(*args, cwd, **kwargs):
+        (cwd / "sabr-request").write_text("secret")
+        raise native._WorkerTimeout("secret")
 
-    run_in_process(monkeypatch, extract, deny)
+    monkeypatch.setattr(native, "_run", delayed)
+    for text in (refused(tmp_path, 15), logs[0]):
+        assert "POST /videoplayback [SABR]" in text and "秒前" in text
+        assert "secret" not in text and "ReadTimeout" not in text
+
+
+@pytest.mark.parametrize("payload", [
+    {"action": "probe", "id": VIDEO, "live_seconds": 0},
+    {"action": "download", "id": VIDEO, "live_seconds": 30},
+    {"action": "download", "id": "wrong", "live_seconds": 15},
+])
+def test_no_legacy_probe_or_invalid_capture(monkeypatch, tmp_path, logs, payload):
+    run_in_process(monkeypatch)
+    backend = Mock(side_effect=AssertionError("unexpected media request"))
+    monkeypatch.setattr(worker, "download_sabr", backend)
+    assert asyncio.run(native._worker(tmp_path, 32, **payload))["kind"] == "unavailable"
+    backend.assert_not_called()
+
+
+def test_success_does_not_log_stale_failures(monkeypatch, tmp_path, logs):
+    reply = {"kind": "ok", "diagnostics": {"requests": [["GET", "/watch", "WEB", "open", 403, 1]]}}
+    monkeypatch.setattr(native, "_run", AsyncMock(return_value=(0, json.dumps(reply).encode(), b"secret")))
     result = asyncio.run(native._worker(tmp_path, 120, action="download", id=VIDEO, live_seconds=0))
     assert result == {"kind": "ok"}
     assert "outcome=ok" in logs[0]

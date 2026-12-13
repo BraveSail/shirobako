@@ -6,11 +6,6 @@ arch=${2:?amd64 or arm64 required}
 platform="linux/$arch"
 test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "$platform"
 
-# Check the pinned Python library and absence of a yt-dlp executable offline.
-docker run --rm --network none --platform "$platform" --cap-drop ALL \
-    --security-opt no-new-privileges --entrypoint /app/.venv/bin/python "$image" \
-    -c 'import shutil; from yt_dlp import YoutubeDL; from yt_dlp.version import __version__; assert __version__ == "2026.11.23" and not shutil.which("yt-dlp")'
-
 # Exercise the pinned SABR library and helper offline on both architectures.
 docker run --rm -i --network none --platform "$platform" --cap-drop ALL \
     --security-opt no-new-privileges -w /app/tools/yt-sabr --entrypoint sh "$image" -eu - <<'SH'

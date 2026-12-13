@@ -1,4 +1,4 @@
-"""Native YouTube integration: metadata, route, and visibility contracts."""
+"""YouTube SABR integration: metadata, route, and visibility contracts."""
 import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock
@@ -15,10 +15,6 @@ VIDEO = '3JDi959eXcY'
 WATCH = 'https://www.youtube.com/watch?v=' + VIDEO
 
 
-def test_runtime_parser_has_no_sabr_download_method():
-    assert not hasattr(youtube.YtbVideoParseResult, '_download_via_sabr')
-
-
 @pytest.mark.parametrize("live", [False, True])
 def test_download_reports_real_bytes_before_worker_finishes(monkeypatch, tmp_path, live):
     async def scenario():
@@ -31,18 +27,17 @@ def test_download_reports_real_bytes_before_worker_finishes(monkeypatch, tmp_pat
             updates.put_nowait((current, total))
 
         async def worker(folder, timeout, **request):
-            assert request["report_size"] and request["live_seconds"] == (15 if live else 0)
-            video = folder / ("capture.mp4.part" if live else "capture.f399.mp4.part")
+            assert request["live_seconds"] == (15 if live else 0)
+            assert timeout == (32 if live else 120)
+            video = folder / "capture.f1.mp4.part"
             if not live:
                 (folder / youtube_native.DOWNLOAD_SIZE_FILE).write_text("1000")
-                (folder / "capture.f399.mp4.part-Frag2").write_bytes(b"x" * 900)
+                (folder / "capture.f1.mp4.part-Frag2").write_bytes(b"x" * 900)
             video.write_bytes(b"x" * 230)
             assert await asyncio.wait_for(updates.get(), 2) == (230, 0 if live else 1000)
-            if live:
-                video.write_bytes(b"x" * 470)
-            else:
-                video.rename(folder / "capture.f399.mp4")
-                (folder / "capture.f140.m4a.part").write_bytes(b"x" * 240)
+            (folder / "capture.f2.m4a.part").write_bytes(b"x" * 240)
+            # During mux, count each byte at most once.
+            (folder / "capture.mp4").write_bytes(b"x" * 320)
             assert await asyncio.wait_for(updates.get(), 2) == (470, 0 if live else 1000)
             for path in folder.glob("capture.*"):
                 path.unlink()
@@ -68,27 +63,29 @@ def test_download_reports_real_bytes_before_worker_finishes(monkeypatch, tmp_pat
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize('live', [False, True])
-def test_routes_both_video_modes_to_the_library(monkeypatch, tmp_path, live):
-    # A stale metadata cache can still carry the legacy field; that cannot
-    # select the removed backend in either mode.
-    value = YoutubeVideo(video_id=VIDEO,title='fixture',duration=0 if live else 20,is_live=live,
-                         sabr=SabrSource('https://unused.invalid','unused',()))
-    result = youtube.YtbVideoParseResult(info=value,
-        selected=SelectedStreams(WATCH,None,1920,1080,value.duration),cookie='LOGIN_INFO=fixture-only')
-    dest = tmp_path/'video.mp4'
-    native = AsyncMock(return_value=VideoFile(path=str(dest),width=1920,height=1080,duration=15 if live else 20))
-    monkeypatch.setattr(youtube,'download_standard_video',native,raising=False)
-    if hasattr(youtube.YtbVideoParseResult,'_download_via_sabr'):
-        monkeypatch.setattr(youtube.YtbVideoParseResult,'_download_via_sabr',
-                            AsyncMock(side_effect=AssertionError('legacy download selected')))
-    got = asyncio.run(result._do_download(output_dir=tmp_path, proxy='http://127.0.0.1:8080'))
+@pytest.mark.parametrize("live", [False, True])
+def test_both_modes_resolve_fresh_media_despite_stale_source(monkeypatch, tmp_path, live):
+    # The worker must resolve fresh sources for this session, even on a cache hit.
+    value = YoutubeVideo(
+        video_id=VIDEO, title="fixture", duration=0 if live else 20, is_live=live,
+        sabr=SabrSource("https://unused.invalid", "unused", ()),
+    )
+    result = youtube.YtbVideoParseResult(
+        info=value, selected=SelectedStreams(WATCH, None, 1920, 1080, value.duration),
+        cookie="LOGIN_INFO=fixture-only",
+    )
+    dest = tmp_path / "video.mp4"
+    download = AsyncMock(return_value=VideoFile(path=str(dest), width=1920, height=1080, duration=15 if live else 20))
+    monkeypatch.setattr(youtube, "download_standard_video", download)
+    got = asyncio.run(result._do_download(output_dir=tmp_path, proxy="http://127.0.0.1:8080"))
     assert Path(got.media.path) == dest
-    native.assert_awaited_once_with(VIDEO,output_dir=tmp_path,expected_duration=value.duration,
-        live_seconds=15 if live else 0,cookie='LOGIN_INFO=fixture-only',proxy='http://127.0.0.1:8080',progress=None)
+    download.assert_awaited_once_with(
+        VIDEO, output_dir=tmp_path, expected_duration=value.duration, live_seconds=15 if live else 0,
+        cookie="LOGIN_INFO=fixture-only", proxy="http://127.0.0.1:8080", progress=None,
+    )
 
 
-def test_parser_reads_watch_metadata_without_calling_yt_dlp_or_preparing_streams(monkeypatch):
+def test_parser_reads_watch_metadata_without_preparing_streams(monkeypatch):
     watch = AsyncMock(return_value=({
         "playabilityStatus": {"status": "OK"},
         "videoDetails": {"videoId": VIDEO, "title": "watch fixture", "author": "author",

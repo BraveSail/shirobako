@@ -4,6 +4,7 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+from importlib.util import find_spec
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -26,7 +27,6 @@ import redis  # noqa: E402,F401
 
 subprocess.run(["ffmpeg", "-version"], check=True, stdout=subprocess.DEVNULL)
 subprocess.run(["bun", "--version"], check=True)
-from yt_dlp import YoutubeDL  # noqa: E402
-from yt_dlp.version import __version__  # noqa: E402
 
-assert callable(YoutubeDL) and __version__ == "2026.11.23" and shutil.which("yt-dlp") is None
+if shutil.which("yt-dlp") or find_spec("yt_dlp") or find_spec("yt_dlp_ejs"):
+    sys.exit("Unexpected yt-dlp executable or Python package in the SABR-only image")

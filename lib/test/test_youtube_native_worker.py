@@ -1,96 +1,55 @@
-"""Native worker behavior, no calls to YouTube or the yt-dlp executable."""
+"""SABR subprocess isolation, cancellation and dual-track publication checks."""
 import asyncio
 import json
 import sys
-from http.cookiejar import CookieJar
+from unittest.mock import AsyncMock
 
 import pytest
-from yt_dlp import YoutubeDL
+from loguru import logger
 
 from parsehub.errors import DownloadError
-from parsehub.provider_api import youtube_native, youtube_native_worker
+from parsehub.provider_api import youtube_native
 
 VIDEO = "3JDi959eXcY"
 
 
-@pytest.mark.parametrize(("av1_height", "selection"), [(720, "avc"), (1080, "av1"), (1440, "avc")])
-def test_vod_prefers_resolution_then_av1_within_the_cap(monkeypatch, av1_height, selection):
-    url = "https://example.invalid/media.mp4"
-    formats = [
-        {"format_id": "avc", "vcodec": "avc1.640028", "acodec": "mp4a.40.2",
-         "width": 1920, "height": 1080, "url": url, "source_preference": 5},
-        {"format_id": "av1", "vcodec": "av01.0.08M.08", "acodec": "none",
-         "width": av1_height * 16 // 9, "height": av1_height, "url": url},
-        {"format_id": "audio", "vcodec": "none", "acodec": "mp4a.40.2", "url": url},
-    ]
-
-    class Native(YoutubeDL):
-        def extract_info(self, url, *, download):
-            info = self.process_video_result(
-                {"id": VIDEO, "title": "fixture", "live_status": "not_live", "formats": formats},
-                download=False,
-            )
-            assert info["format_id"] == ("av1+audio" if selection == "av1" else "avc")
-            return info
-
-    monkeypatch.setattr(youtube_native_worker, "YoutubeDL", Native)
-    assert youtube_native_worker.download({"id": VIDEO, "live_seconds": 0}) == "ok"
-
-
-@pytest.mark.parametrize(("sizes", "expected"), [([{"filesize": 600}, {"filesize_approx": 100}], "700"),
-                                                ([{"filesize": 600}, {}], None)])
-def test_download_estimate_requires_sizes_for_all_tracks(monkeypatch, tmp_path, sizes, expected):
-    monkeypatch.chdir(tmp_path)
-    youtube_native_worker._ReportDownloadSize().run({"requested_formats": sizes})
-    path = tmp_path / youtube_native.DOWNLOAD_SIZE_FILE
-    assert (path.read_text() if path.exists() else None) == expected
+def test_worker_keeps_credentials_on_stdin_and_logs_only_allowed_metrics(monkeypatch, tmp_path):
+    timing = {"sabr_ms": 4, "sabr_video_itag": 399, "sabr_audio_itag": 140,
+              "worker_start_ms": "cookie=secret", "evil": 7, "worker_total_ms": float("inf")}
+    reply = json.dumps({"kind": "ok", "timing": timing}).encode()
+    runner = AsyncMock(return_value=(0, reply, b"raw secret"))
+    monkeypatch.setattr(youtube_native, "_run", runner)
+    monkeypatch.setenv("YOUTUBE_COOKIE", "environment-secret")
+    capture = []
+    logger.enable(youtube_native.__name__)
+    sink = logger.add(lambda message: capture.append(str(message)), format="{message}")
+    try:
+        result = asyncio.run(youtube_native._worker(
+            tmp_path, 32, action="download", id=VIDEO, live_seconds=15, cookie="secret", proxy="secret"))
+    finally:
+        logger.remove(sink)
+        logger.disable(youtube_native.__name__)
+    assert result == {"kind": "ok"}
+    args, kwargs = runner.await_args
+    assert not any("secret" in arg for arg in args)
+    assert "YOUTUBE_COOKIE" not in kwargs["env"]
+    assert kwargs["env"]["HOME"] == kwargs["env"]["XDG_CACHE_HOME"] == str(tmp_path)
+    assert kwargs["env"]["PARSEHUB_DUMP_RAW"] == "0"
+    payload = json.loads(kwargs["data"])
+    assert payload["cookie"] == "secret" and payload["proxy"] == "secret"
+    assert payload["live_seconds"] == 15 and type(payload["_dispatch_ns"]) is int
+    assert len(capture) == 1 and "youtube_worker_timing" in capture[0]
+    assert "sabr_ms=4" in capture[0] and "sabr_video_itag=399" in capture[0] and "sabr_audio_itag=140" in capture[0]
+    assert "secret" not in capture[0] and "evil" not in capture[0] and "inf" not in capture[0]
 
 
-@pytest.mark.parametrize(("status", "live_seconds", "result"), [
-    ("is_live", 15, "ok"), ("was_live", 15, "not-live"), ("is_upcoming", 15, "not-live"),
-    ("not_live", 0, "ok"), ("was_live", 0, "ok"), ("is_live", 0, "unavailable"),
-])
-def test_native_worker_routes_live_and_refuses_replay(monkeypatch, status, live_seconds, result):
-    calls = []
-
-    class Native:
-        def __init__(self, options):
-            self.options = options
-            self.cookiejar = CookieJar()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *_args):
-            return None
-
-        def extract_info(self, url, *, download):
-            calls.append(url)
-            assert download is True
-            assert self.options["proxy"] == "http://127.0.0.1:8090"
-            assert self.options["live_from_start"] is False
-            assert self.options["skip_unavailable_fragments"] is False
-            assert self.options["retries"] == 0
-            assert {(x.name, x.value, x.domain) for x in self.cookiejar} == {
-                ("LOGIN_INFO", "fixture-only", ".youtube.com"),
-            }
-            info = {"id": VIDEO, "live_status": status}
-            assert self.options["match_filter"]({}, incomplete=True) is None
-            if self.options["match_filter"](info, incomplete=False):
-                return None
-            if live_seconds:
-                assert self.options["format"] == "best[protocol^=m3u8][height<=1080]"
-                (section,) = list(self.options["download_ranges"](info, self))
-                assert (section["start_time"], section["end_time"]) == (0, 15)
-            else:
-                assert "download_ranges" not in self.options
-            return info
-
-    monkeypatch.setattr(youtube_native_worker, "YoutubeDL", Native)
-    payload = {"id": VIDEO, "live_seconds": live_seconds, "cookie": "LOGIN_INFO=fixture-only",
-               "proxy": "http://127.0.0.1:8090"}
-    assert youtube_native_worker.download(payload) == result
-    assert calls == ["https://www.youtube.com/watch?v=" + VIDEO]
+@pytest.mark.parametrize(("code", "reply"), [(0, b"bad JSON"), (0, b"[]"), (1, b'{"kind":"ok"}')])
+def test_worker_does_not_publish_invalid_or_contradictory_replies(monkeypatch, tmp_path, code, reply):
+    runner = AsyncMock(return_value=(code, reply, b"secret stderr"))
+    monkeypatch.setattr(youtube_native, "_run", runner)
+    result = asyncio.run(youtube_native._worker(tmp_path, 32, action="download", id=VIDEO, live_seconds=15))
+    assert result.get("kind") != "ok"
+    runner.assert_awaited_once()
 
 
 def test_cancel_reaps_the_native_worker(monkeypatch, tmp_path):

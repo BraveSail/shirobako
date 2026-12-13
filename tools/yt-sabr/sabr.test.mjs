@@ -1,8 +1,8 @@
 import { expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { download, mediaURL, selectTracks } from './sabr.mjs';
+import { download, mediaURL, overlapMs, selectTracks } from './sabr.mjs';
 
 const video = (itag, codec, qualityLabel, height = 1080) => ({
   itag, qualityLabel, height, mimeType: `video/mp4; codecs="${codec}"`, lastModified: '1',
@@ -34,9 +34,10 @@ test('real googlevideo surfaces a terminal 403 once without the signed URL', asy
     let calls = 0;
     const reply = await download({
       id: 'qs4j3lmp0tQ', duration: 25, url: 'https://r.googlevideo.com/videoplayback?sig=secret',
-      formats: [av1, audio], version: '2.0', config: 'AA==', ua: 'fixture',
+      formats: [av1, audio], version: '2.0', config: 'AA==', ua: 'fixture', proxy: 'http://user:secret@localhost:1234',
     }, async (_, options) => {
       calls++;
+      expect(options.proxy).toBe('http://user:secret@localhost:1234');
       expect(options.method).toBe('POST');
       expect(options.headers.cookie).toBeUndefined();
       return new Response('', { status: 403 });
@@ -49,4 +50,80 @@ test('real googlevideo surfaces a terminal 403 once without the signed URL', asy
     process.chdir(cwd);
     rmSync(directory, { recursive: true });
   }
+});
+
+const state = (video, audio) => ({
+  video: { bufferedRangeSummary: { startTimeMs: 3600000, durationMs: video } },
+  audio: { bufferedRangeSummary: { startTimeMs: 3601000, durationMs: audio } },
+});
+
+test('measure the shared live timeline, ignoring disjoint and incomplete ranges', () => {
+  expect(overlapMs(state(16000, 16000))).toBe(15000);
+  expect(overlapMs(state(500, 18000))).toBe(0);
+  expect(overlapMs({ video: {}, audio: {} })).toBe(0);
+});
+
+async function liveCapture(mode) {
+  const cwd = process.cwd();
+  const directory = mkdtempSync(join(tmpdir(), 'sabr-live-'));
+  const events = {};
+  const controllers = [];
+  const track = () => new ReadableStream({ start(c) {
+    controllers.push(c);
+    c.enqueue(Uint8Array.of(1));
+    c.enqueue(Uint8Array.of(2, 3));
+  } });
+  let options;
+  let aborted = false;
+  const stream = {
+    isLive: true,
+    on(name, fn) { events[name] = fn; },
+    start(opts) {
+      options = opts;
+      const videoStream = track();
+      const audioStream = track();
+      events.trackStateUpdate(state(22000, 14000));
+      if (mode === 'short') {
+        controllers.forEach(c => c.close());
+      } else {
+        events.trackStateUpdate(state(18000, 16000));
+        if (mode === 'reject') events.streamProtectionStatusUpdate({ status: 3 });
+        if (mode === 'external') controllers[0].error(new Error('Stream aborted'));
+      }
+      return { videoStream, audioStream };
+    },
+    async abort() {
+      aborted = true;
+      controllers.forEach(c => c.error(new Error('Stream aborted')));
+    },
+  };
+  try {
+    process.chdir(directory);
+    const result = await download({
+      id: 'qs4j3lmp0tQ', liveSeconds: 15, formats: [av1, audio],
+      url: 'https://r.googlevideo.com/videoplayback',
+    }, undefined, () => stream);
+    expect(options).toMatchObject({ isPostLiveDvr: false, maxRetries: 0 });
+    expect(options).not.toHaveProperty('startTimeMs');
+    if (mode === 'complete') {
+      expect(aborted).toBe(true);
+      for (const file of ['capture.f1.mp4.part', 'capture.f2.m4a.part']) {
+        expect([...readFileSync(file)]).toEqual([1, 2, 3]);
+      }
+    }
+    return result;
+  } finally {
+    process.chdir(cwd);
+    rmSync(directory, { recursive: true });
+  }
+}
+
+test('stop a live capture after both queued tracks drain', async () => {
+  expect(await liveCapture('complete')).toMatchObject({ kind: 'ok', overlapMs: 16000 });
+});
+
+test('short audio, stream rejection and a premature abort cannot publish a clip', async () => {
+  expect((await liveCapture('short')).kind).toBe('short');
+  expect((await liveCapture('reject')).kind).toBe('rejected');
+  expect((await liveCapture('external')).kind).toBe('stream');
 });

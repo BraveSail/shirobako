@@ -29,7 +29,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         curl unzip ca-certificates chromium \
     && rm -rf /var/lib/apt/lists/*
 
-# Bun is the JS runtime for googlevideo and the pinned yt_dlp EJS dependency.
+# Bun is the JS runtime for googlevideo and the bundled player scripts.
 # 单文件静态二进制，官方 release 直下 —— 版本与 sha256 都钉死（构建可复现）。
 # 校验和取自 bun-v1.4.3 的 SHASUMS256.txt；升级时两处一起改。
 # ⚠️ 必须在上面 apt 装完 curl/unzip 之后 —— slim 基础镜像里没有它们。
@@ -78,8 +78,5 @@ ENV PATH=/app/.venv/bin:$PATH \
 
 WORKDIR /app
 COPY --from=build /app /app
-
-# The wheel generates a console entry point, but the bot uses only the API.
-RUN rm -f /app/.venv/bin/yt-dlp && python -c 'from yt_dlp import YoutubeDL; from yt_dlp.version import __version__; assert __version__ == "2026.11.23"'
 
 CMD ["python", "bot.py"]

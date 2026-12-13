@@ -1,4 +1,4 @@
-"""从 YouTube 页面读取视频与帖子信息，通过 yt-dlp 下载视频和音乐。"""
+"""从 YouTube 页面读取视频与帖子信息，通过 googlevideo SABR 下载点播和直播片段。"""
 
 from __future__ import annotations
 
@@ -32,16 +32,7 @@ from ...types.document import Block, Document, TextRun, paragraph, plain
 from ...utils.helpers import image_ext_from_url, profile_url
 from ..base.base import BaseParser
 
-#: 直播从**当前时刻**抓多久（秒）。直播的流没有时长, 取流靠墙钟停, 这里定义目标时长；
-#: 实际产物在 mux 时用 ``-t`` 精确裁到这个长度（readahead 会多给几秒）。
-#:
-#: **15 秒是被 inline 的编辑窗口逼出来的上限，不是随便挑的**（2026-11-01 实测）：
-#:   - 30s 目标 → 墙钟 36s（30 + 6s readahead），加上上传超过 42s
-#:   - 15s 目标 → 墙钟 20s，加上传约 25s，稳进窗口
-#:   - 10s 目标 → 墙钟 14s
-#: Telegram 的 inline 消息只在选中后约 30-42 秒内可编辑，超时就是
-#: ``400 MESSAGE_ID_INVALID``（`messages.EditInlineBotMessage`）—— 用户看到的是
-#: "直播坏了"，实际是切片太长把编辑窗口耗光了。
+#: 仅交付从直播当前进度开始的双轨片段，截取时长与网络超时分开。
 _LIVE_CAPTURE_SECONDS = 15
 
 
@@ -181,7 +172,7 @@ class YtbParse(BaseParser):
 
 
 class YtbVideoParseResult(VideoParseResult):
-    """YouTube video metadata; the native worker resolves fresh media on download."""
+    """YouTube video metadata; the SABR worker resolves fresh media on download."""
 
     def __init__(self, *, info: YoutubeVideo, selected: SelectedStreams, cookie: str | None = None):
         self.info = info
@@ -190,7 +181,7 @@ class YtbVideoParseResult(VideoParseResult):
         self.is_upcoming = info.is_upcoming
         self.scheduled_at = info.scheduled_at
         self.thumbnail_url = info.thumbnail
-        """Use the same private session for lookup and native media download."""
+        """Use the same private session for lookup and SABR source lookup."""
         super().__init__(
             title=info.title,
             content=info.description,

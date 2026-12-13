@@ -1,39 +1,44 @@
-"""Real pinned yt-dlp integration: replace upstream responses, not YoutubeDL."""
-import pytest
-from yt_dlp import YoutubeDL
-from yt_dlp.extractor.youtube import YoutubeIE
-from yt_dlp.version import __version__
+"""Exercise the real watch HTML parser up to the serialized preview without network access."""
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
-from parsehub.provider_api.youtube_native import _probe
+import pytest
+
+from parsehub.parsers.parser.youtube import YtbParse
+from parsehub.provider_api import youtube_video
+from parsehub.utils.helpers import SecretCookie
 
 VIDEO = "3JDi959eXcY"
+WATCH = "https://www.youtube.com/watch?v=" + VIDEO
 
 
 @pytest.mark.parametrize("live", [False, True])
-def test_pinned_library_builds_metadata_without_formats(monkeypatch, live):
-    assert __version__ == "2026.11.23", "Review private hook compatibility before updating yt-dlp"
-
-    def no_network(*_args, **_kwargs):
-        pytest.fail("offline integration attempted network access or media-format extraction")
-
-    def initial(_ie, *_args, **_kwargs):
-        details = {"videoId": VIDEO, "title": "real metadata fixture", "shortDescription": "complete body",
-                   "isLive": live, "isLiveContent": live, "channelId": "UC" + "a" * 22,
-                   "lengthSeconds": "20", "viewCount": "12"}
-        response = {"videoDetails": details, "playabilityStatus": {"status": "OK"},
-                    "microformat": {"playerMicroformatRenderer": {
-                        "uploadDate": "2026-11-01", "ownerProfileUrl": "https://www.youtube.com/@fixture"}}}
-        return None, {}, {}, False, [response], None
-
-    monkeypatch.setattr(YoutubeDL, "urlopen", no_network)
-    monkeypatch.setattr(YoutubeIE, "_initial_extract", initial)
-    monkeypatch.setattr(YoutubeIE, "_extract_formats_and_subtitles", no_network)
-    timing = {}
-    result = _probe(VIDEO, None, None, timing=timing)
-    assert result["id"] == VIDEO
-    # yt-dlp adds a timestamp to active live titles in process_video_result.
-    assert result["title"].startswith("real metadata fixture")
-    assert result["description"] == "complete body" and result["view_count"] == 12
-    assert result["live_status"] == ("is_live" if live else "not_live")
-    assert result["duration"] == 20 and result["width"] is None and result["height"] is None
-    assert timing["deferred"] == 1 and timing["ejs_ms"] == timing["manifest_ms"] == 0
+def test_watch_page_builds_preview_without_formats(monkeypatch, live):
+    response = {
+        "videoDetails": {"videoId": VIDEO, "title": "real metadata fixture", "shortDescription": "complete body",
+                         "isLive": live, "isLiveContent": live, "channelId": "UC" + "a" * 22,
+                         "lengthSeconds": "0" if live else "20", "viewCount": "12"},
+        "playabilityStatus": {"status": "OK"},
+        "microformat": {"playerMicroformatRenderer": {
+            "publishDate": "2026-11-01T00:00:00+00:00", "ownerProfileUrl": "https://www.youtube.com/@fixture"}},
+    }
+    html = "<script>var ytInitialPlayerResponse = " + json.dumps(response) + ";</script>"
+    client = AsyncMock()
+    client.__aenter__.return_value = client
+    client.get.return_value = SimpleNamespace(text=html, status_code=200)
+    factory = Mock(return_value=client)
+    monkeypatch.setattr(youtube_video.http, "AsyncClient", factory)
+    parser = YtbParse(cookie=SecretCookie("LOGIN_INFO=private-session"))
+    result = asyncio.run(parser.parse(WATCH))
+    factory.assert_called_once_with(cookies={"LOGIN_INFO": "private-session"}, proxy=None, timeout=8)
+    client.get.assert_awaited_once()
+    assert client.get.await_args.args == (WATCH,)
+    client.post.assert_not_awaited()
+    assert result.title == "real metadata fixture" and result.content == "complete body"
+    assert result.info.video_id == VIDEO and result.info.is_live is live
+    assert result.info.view_count == 12 and result.info.metadata.author_handle == "fixture"
+    assert result.info.duration == (0 if live else 20)
+    assert result.selected.video_url == WATCH and result.selected.width == result.selected.height == 0
+    assert "private-session" not in json.dumps(result.to_dict())

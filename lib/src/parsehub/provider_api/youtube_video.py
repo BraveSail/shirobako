@@ -1,29 +1,7 @@
-"""YouTube 视频 / 音乐解析 —— **自研, 不走 yt-dlp**。
+"""YouTube 播放页元数据、播放状态和流信息解析。
 
-背景
-----
-YouTube 的反爬本质是 **IP 判定**: 同一条 ``/youtubei/v1/player`` 请求, 从被标记的
-出口发出去会被 ``LOGIN_REQUIRED`` / ``UNPLAYABLE`` 挡掉, 换一个干净出口就正常。
-一旦出口没问题, 只要用一个**返回明文 ``url`` 的 innertube client** 请求 player API,
-``streamingData.formats`` / ``adaptiveFormats`` 里每一项都带**可直接下载的明文直链**
-(``https://…googlevideo.com/videoplayback?…``) —— 不需要 signature / nsig 解密,
-也不需要 JS 解释器 (那是网页版 client 才要的东西)。
-
-**client 的选择判据是"既要给明文 url, 又不要 PO token"** —— 两条都要满足, 缺一条就废:
-
-| client | 带明文 url 的流 | 直链实测 |
-| --- | --- | --- |
-| ``ANDROID`` | 30 条里**只有 1 条** (itag=18, 360p) | ✅ 206 |
-| ``ANDROID_VR`` | 27 条全部 | ❌ 403 (`GVS_PO_TOKEN_POLICY: required=True`) |
-| ``VISIONOS`` | 27 条全部 (含 1080p avc1 / 2160p) | ✅ 206 / 830KB/s |
-
-所以只用 ``VISIONOS`` (见 ``CLIENTS`` 的说明, 别把 ``ANDROID_VR`` 加回来当兜底)。
-**选流策略**见 ``select_streams``: 默认取 ≤1080p 的最高画质 (同分辨率优先 H.264, 便于
-mux 成 mp4), 音视频分离时由解析器层用 ffmpeg ``-c copy`` 合并
-(见 ``parsers/parser/youtube.py``)。
-
-本模块是"播放器逻辑"的归口: 纯函数 (吃 player JSON) + 唯一网络入口 (走 ``utils.http``)。
-**不要**把它塞进 ``provider_api/youtube.py`` (那里是帖子/封面, 与播放器无关)。
+机器人从播放页读取首条消息所需的信息。下载进程重新读取同一视频的播放页，
+由 youtube_sabr 处理 SABR 取流。旧版播放器查询与选流接口只供库调用。
 """
 
 from __future__ import annotations
@@ -231,15 +209,9 @@ class YoutubeVideo:
     ``microformat`` 填入 —— 取流的 client 从不返回它，见 ``MICROFORMAT_CLIENT``。"""
     streams: list[Stream] = field(default_factory=list)
     sabr: SabrSource | None = None
-    """SABR 素材（``serverAbrStreamingUrl`` 等）。**高清流没有明文 url 时**由
-    ``fetch_video`` 填入 —— 取流 / 下载改走 ``provider_api/youtube_sabr.py`` 的
-    bun 工具（LuanRT/googlevideo）。为 ``None`` 表示本视频用明文流即可。"""
+    """同一播放页提供的 SABR 信息。下载时缺少该信息会终止任务。"""
     is_live: bool = False
-    """是否**正在直播**（``videoDetails.isLive`` / ``liveStreamingDetails.isLiveNow``）。
-
-    直播的流没有 ``contentLength`` / ``approxDurationMs``，SABR 拿不到时长就按
-    ``Infinity`` 跑长连接，而直播的服务端**永不结束** —— 会一直挂着直到流水线
-    超时（用户报「卡在下载中」）。所以解析阶段就要识别并明确拒绝下载。"""
+    """正在直播时从当前直播位置截取 15 秒，预定直播只展示元数据。"""
     source_description: str | None = None
     is_upcoming: bool = False
     scheduled_at: datetime | None = None
@@ -467,41 +439,22 @@ def _video_from_details(details: dict[str, Any], *, video_id: str) -> YoutubeVid
 
 
 def _is_live(data: dict[str, Any]) -> bool:
-    """这条是不是**正在直播**（纯函数，只看 player 响应）。
-
-    三个来源任一为真即算（实测这条只有一个命中，不同 client/版本给的字段不一样）：
-
-    - ``videoDetails.isLive`` / ``isLiveContent``
-    - ``microformat.playerMicroformatRenderer.liveBroadcastDetails.isLiveNow``
-    - ``lengthSeconds == 0`` 且存在 ``liveStreamingDetails``（下播后转成普通录播，
-      此时 lengthSeconds > 0，不算直播）
-    """
+    """直播中也可能提供预计结束时间。优先使用实时状态，再判断是否已经下播。"""
     details = data.get("videoDetails") or {}
+    renderer = (data.get("microformat") or {}).get("playerMicroformatRenderer") or {}
+    broadcast = renderer.get("liveBroadcastDetails") or {}
+    if broadcast.get("isLiveNow") is True:
+        return True
+    end = to_datetime(broadcast.get("endTimestamp"))
+    if end and (broadcast.get("isLiveNow") is False or end.timestamp() <= time.time()):
+        return False
     if details.get("isLive") is True:
         return True
-    if details.get("isLiveContent") is True and to_int(details.get("lengthSeconds")) in (0, None):
-        return True
-    renderer = (data.get("microformat") or {}).get("playerMicroformatRenderer") or {}
-    if (renderer.get("liveBroadcastDetails") or {}).get("isLiveNow") is True:
-        return True
-    return bool(renderer.get("liveBroadcastDetails")) and to_int(details.get("lengthSeconds")) in (0, None)
+    return (details.get("isLiveContent") is True or bool(broadcast)) and to_int(details.get("lengthSeconds")) in (0, None)
 
 
 def extract_sabr_source(data: dict[str, Any]) -> SabrSource | None:
-    """从 player 响应里提取 SABR 素材；没有 ``serverAbrStreamingUrl`` 返回 ``None``（纯函数）。
-
-    判据（2026-10-17 用户定案）: **只要响应带 ``serverAbrStreamingUrl`` 就用 SABR** ——
-    不再看 ``adaptiveFormats`` 有没有明文 url。理由：
-
-    - SABR 拿到的画质**不低于**明文流（明文自适应档封顶 720p；SABR 有 1080p av1/vp9），
-      而明文直链的 ``n`` 是需要解算的坑（解不出就 403）—— 统一走 SABR 链路只有一条。
-    - 有些新视频**完全没有明文流**（``_QCcVv1sBYM`` 实测: 27 条全部只有
-      ``signatureCipher``/裸格式），旧判据（要求"无明文 url 才用 SABR"）让它们
-      既拿不到 SABR、又走不了明文，直接解析失败。
-
-    没有 ``serverAbrStreamingUrl`` 的响应（老视频 / 部分冷门视频）返回 ``None`` ——
-    调用方自然退回明文流，这是**格式上没有 SABR 可选**时的唯一出路，不是主动降级。
-    """
+    """从播放响应提取 SABR 信息。缺少必需字段时返回 None，下载器据此报告错误。"""
     streaming = data.get("streamingData")
     if not isinstance(streaming, dict):
         return None

@@ -1,6 +1,6 @@
 """YouTube 频道/视频的标题与封面。
 
-**不是解析 YouTube 视频本身**（那是 ``parsers/parser/youtube.py`` + yt-dlp 的活），
+**不是解析 YouTube 视频本身**（那是 ``parsers/parser/youtube.py`` + googlevideo SABR 的活），
 而是给**别处正文里提到的 YouTube 链接**配一张封面（用户要求：正文引用的 YouTube
 链接要像 bilibili 引用的视频那样，有封面、标题可点）。
 

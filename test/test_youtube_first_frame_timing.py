@@ -1,4 +1,4 @@
-"""The YouTube watch-page result reaches Telegram before yt-dlp starts."""
+"""The YouTube watch-page result reaches Telegram before the SABR worker starts."""
 import asyncio
 from unittest.mock import AsyncMock, Mock
 
