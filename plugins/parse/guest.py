@@ -353,7 +353,10 @@ async def _answer(
 
         media_refs = to_list(parse_result.media)
         video_thumbs = (
-            await prepare_video_thumbs(media_refs, platform=parse_result.platform)
+            await prepare_video_thumbs(
+                media_refs, platform=parse_result.platform, processed_list=result.processed_list,
+                fallback_thumbnail=getattr(getattr(parse_result, "info", None), "fallback_thumbnail", ""),
+            )
             if config.video_cover
             else {}
         )

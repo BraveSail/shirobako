@@ -18,6 +18,7 @@ from loguru import logger
 from ..utils import http
 from ..utils import nsig as nsig_mod
 from ..utils.helpers import to_datetime, to_int
+from . import youtube_cover
 
 logger = logger.bind(name="YoutubeVideo")
 
@@ -215,6 +216,8 @@ class YoutubeVideo:
     source_description: str | None = None
     is_upcoming: bool = False
     scheduled_at: datetime | None = None
+    fallback_thumbnail: str = ""
+    """Original player image if downloading the Shorts preview fails."""
 
     @property
     def author_url(self) -> str:
@@ -418,12 +421,7 @@ def parse_player_response(data: dict[str, Any], *, video_id: str = "") -> Youtub
 
 
 def _video_from_details(details: dict[str, Any], *, video_id: str) -> YoutubeVideo:
-    thumbnails = (details.get("thumbnail") or {}).get("thumbnails") or []
-    thumbnail = ""
-    if thumbnails:
-        biggest = max(thumbnails, key=lambda t: int(t.get("width") or 0))
-        thumbnail = str(biggest.get("url") or "")
-
+    thumbnail = youtube_cover.player_cover(details, str(details.get("videoId") or video_id))
     description = str(details.get("shortDescription") or "")
     return YoutubeVideo(
         video_id=str(details.get("videoId") or video_id),
@@ -450,7 +448,9 @@ def _is_live(data: dict[str, Any]) -> bool:
         return False
     if details.get("isLive") is True:
         return True
-    return (details.get("isLiveContent") is True or bool(broadcast)) and to_int(details.get("lengthSeconds")) in (0, None)
+    return (details.get("isLiveContent") is True or bool(broadcast)) and (
+        to_int(details.get("lengthSeconds")) in (0, None)
+    )
 
 
 def extract_sabr_source(data: dict[str, Any]) -> SabrSource | None:
@@ -840,7 +840,7 @@ async def _fetch_watch_page(
 
 
 async def fetch_video_metadata(
-    video_id: str, *, proxy: str | None = None, cookie: dict[str, str] | None = None,
+    video_id: str, *, proxy: str | None = None, cookie: dict[str, str] | None = None, shorts_hint: bool = False,
 ) -> YoutubeVideo:
     """Read the watch page for the first message, without preparing media streams."""
     try:
@@ -870,6 +870,15 @@ async def fetch_video_metadata(
         video.is_live = _is_live(data)
     if not video.title or (not upcoming and not video.is_live and video.duration <= 0):
         raise YoutubeVideoError("播放页未返回完整的视频信息。")
+    if not video.thumbnail:
+        renderer = (data.get("microformat") or {}).get("playerMicroformatRenderer") or {}
+        video.thumbnail = youtube_cover.player_cover(renderer, video_id)
+    if not (upcoming or video.is_live) and youtube_cover.is_portrait(
+        data.get("streamingData") or {}, shorts_hint=shorts_hint,
+    ):
+        portrait = await youtube_cover.shorts_cover(video_id, proxy=proxy, user_agent=_WATCH_USER_AGENT)
+        if portrait and portrait != video.thumbnail:
+            video.fallback_thumbnail, video.thumbnail = video.thumbnail, portrait
     return video
 
 

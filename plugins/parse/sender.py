@@ -52,6 +52,7 @@ from plugins.parse.inline_rich import (
     build_delivery_blocks,
     build_rich_media,
     cached_rich_message,
+    can_cache_video_cover,
     extract_cache_media,
     rich_cache_entry,
 )
@@ -402,7 +403,10 @@ async def send_rich_media(
     media_refs = to_list(parse_result.media)
     # 视频封面要本地文件: 富文本的 document 只带 id, 远端 cover 会被丢掉
     video_thumbs = (
-        await prepare_video_thumbs(media_refs, platform=parse_result.platform)
+        await prepare_video_thumbs(
+            media_refs, platform=parse_result.platform, processed_list=processed_list,
+            fallback_thumbnail=getattr(getattr(parse_result, "info", None), "fallback_thumbnail", ""),
+        )
         if sender.config.video_cover and processed_list
         else {}
     )
@@ -457,7 +461,7 @@ async def send_rich_media(
             await reporter.report_error(_t("上传"), exc, keep_result=True)
             return False
 
-    if raw_url and media and not file_blocks:
+    if raw_url and media and not file_blocks and can_cache_video_cover(parse_result, media):
         cached_media = extract_cache_media(
             message.get("rich_message") if isinstance(message, dict) else getattr(message, "rich_message", None)
         )

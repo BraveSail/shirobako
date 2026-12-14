@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from ...provider_api.youtube import (
     VIDEO_ID_RE,
@@ -61,7 +62,9 @@ class YtbParse(BaseParser):
         values = self.cookie.get_value() if self.cookie else None
         cookie = "; ".join(f"{key}={value}" for key, value in values.items()) if values else None
         try:
-            info = await fetch_video_metadata(video_id, cookie=values, proxy=self.proxy)
+            info = await fetch_video_metadata(
+                video_id, cookie=values, proxy=self.proxy, shorts_hint=urlsplit(raw_url).path.startswith("/shorts/"),
+            )
         except YoutubeVideoError as exc:
             raise ParseError(f"无法解析 YouTube 视频: {exc}") from exc
         selected = SelectedStreams(

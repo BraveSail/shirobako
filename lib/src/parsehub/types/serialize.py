@@ -82,9 +82,10 @@ class ResultRebuildUnavailable(RuntimeError):
 #: - 14 = 普通 X status 改用原生 DTO，独立 Article 不迁移。
 #: - 15 = 保存共享 Document；旧版本读门槛不变。
 #: - 16 = 微信公众号文章保留章节标题，并下载正文图；旧微信缓存需重建。
+#: - 17 = YouTube 视频上传时按画面比例选取封面，持久层需重建旧视频 file_id。
 #:
 #: 读缓存时**缺版本/版本低**（老条目）→ 抛 ``ResultRebuildUnavailable`` 让调用方重解析;
-_CACHE_CONTENT_VERSION = 16
+_CACHE_CONTENT_VERSION = 17
 X_STATUS_CONTENT_VERSION = 14
 
 # 仅提升受影响平台的读门槛，不让其他平台白白重解析和重传媒体。

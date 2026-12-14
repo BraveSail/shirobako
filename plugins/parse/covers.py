@@ -1,32 +1,28 @@
-"""视频封面: 把平台的缩略图下载并缩放成 Telegram 认可的缩略图文件。
-
-富文本路径只上传 document 本身 (``InputRichFileDocument`` 只有 id + document),
-pyrogram 给 ``InputMediaVideo`` 的 ``video_cover`` 参数在 ``_get_input_document`` 里被丢弃,
-所以**远端封面地址传不进去** —— 必须在本地准备好文件, 走 ``thumb=`` 上传。
-
-Telegram 对缩略图的要求: JPEG、边长不超过 320、体积小于 200 KB。
-平台的封面原图 (如 B 站的 1920x1080) 需要缩放压缩后才能用。
-"""
+"""Prepare Telegram thumbnails and aspect-matched YouTube covers for rich video uploads."""
 
 from __future__ import annotations
 
 import asyncio
 import hashlib
 import io
+import tempfile
 from collections.abc import Iterable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from parsehub.types import AniRef, LivePhotoRef, VideoRef
+from parsehub.types import AniRef, LivePhotoRef, Platform, VideoFile, VideoRef
 from parsehub.utils import http
-from PIL import Image
+from PIL import Image, ImageOps
 
 from core import bs, pl_cfg
 from log import logger
 from utils.helpers import to_list
 
 if TYPE_CHECKING:
-    from parsehub.types import AnyMediaRef, Platform
+    from parsehub.types import AnyMediaRef
+
+    from services.media import ProcessedMedia
 
 logger = logger.bind(name="VideoCover")
 
@@ -97,13 +93,80 @@ async def fetch_video_thumb(
         return None
 
 
+@dataclass(frozen=True)
+class VideoCover:
+    """Bot API accepts a separate photo. MTProto also needs the thumbnail on the document."""
+
+    thumb: Path | None = None
+    photo: Path | None = None
+
+
+def _save_jpeg(image: Image.Image, target: Path, *, limit: int | None = None) -> None:
+    # Parallel requests for the same video must not truncate one another's uploads.
+    with tempfile.NamedTemporaryFile(dir=target.parent, delete=False) as out:
+        temp = Path(out.name)
+        try:
+            for quality in _QUALITY_LADDER:
+                out.seek(0)
+                out.truncate()
+                image.save(out, "JPEG", quality=quality, optimize=True)
+                if limit is None or out.tell() < limit:
+                    break
+            else:
+                raise ValueError("Oversized YouTube thumbnail")
+            out.close()
+            temp.replace(target)
+        finally:
+            temp.unlink(missing_ok=True)
+
+
+def _render_youtube(data: bytes, width: int, height: int, photo: Path, thumb: Path) -> None:
+    with Image.open(io.BytesIO(data)) as source:
+        if source.width * source.height > 16_000_000:
+            raise ValueError("Oversized YouTube cover")
+        image = ImageOps.exif_transpose(source).convert("RGB")
+    # Fit the complete artwork into the actual video frame, including 4:3 and square clips.
+    edge = min(1920, max(image.size))
+    scale = edge / max(width, height)
+    frame = (max(1, round(width * scale)), max(1, round(height * scale)))
+    fitted = ImageOps.pad(image, frame, method=Image.Resampling.LANCZOS, color="black")
+    _save_jpeg(fitted, photo)
+    fitted.thumbnail((_MAX_EDGE, _MAX_EDGE), Image.Resampling.LANCZOS)
+    _save_jpeg(fitted, thumb, limit=_MAX_BYTES)
+
+
+async def _youtube_cover(url: str, fallback: str, width: int, height: int, *, proxy: str | None) -> VideoCover:
+    if width <= 0 or height <= 0:
+        return VideoCover()
+    for candidate in dict.fromkeys((url, fallback)):
+        if not candidate:
+            continue
+        try:
+            photo = _cache_path(f"yt-cover-v1:{width}x{height}:{candidate}")
+            thumb = photo.with_name(f"{photo.stem}-thumb.jpg")
+            if not (photo.is_file() and thumb.is_file()):
+                async with http.AsyncClient(proxy=proxy, timeout=6, follow_redirects=False) as client:
+                    response = await client.get(candidate)
+                if response.status_code != 200:
+                    logger.debug("YouTube cover HTTP {}", response.status_code)
+                    continue
+                await asyncio.to_thread(_render_youtube, response.content, width, height, photo, thumb)
+            return VideoCover(thumb=thumb, photo=photo)
+        except Exception as exc:
+            # Signed thumbnail URLs must stay out of the log. A missing image cannot block playback.
+            logger.debug("YouTube cover unavailable: {}", type(exc).__name__)
+    return VideoCover()
+
+
 async def prepare_video_thumbs(
     media_refs: Iterable[AnyMediaRef],
     *,
     platform: Platform | None = None,
+    processed_list: list[ProcessedMedia] | None = None,
+    fallback_thumbnail: str = "",
     proxy: str | None = None,
     headers: dict[str, str] | None = None,
-) -> dict[str, Path]:
+) -> dict[str, Path | VideoCover]:
     """给视频类媒体准备封面文件。
 
     封面走与媒体下载同一个代理 (平台的 downloader proxy), 免得同一条消息里
@@ -111,8 +174,17 @@ async def prepare_video_thumbs(
     """
     if proxy is None and platform is not None:
         proxy = pl_cfg.roll_downloader_proxy(platform.id)
+    refs = list(media_refs)
+    if platform == Platform.YOUTUBE and processed_list:
+        # YT posts contain photos only. A video has one source, even if split for upload.
+        for ref, processed in zip(refs, processed_list, strict=False):
+            source = processed.source
+            if isinstance(ref, VideoRef) and isinstance(source, VideoFile):
+                url = str(ref.thumb_url or "")
+                return {url: await _youtube_cover(url, fallback_thumbnail, source.width, source.height, proxy=proxy)}
+        return {}
     wanted: list[str] = []
-    for ref in to_list(list(media_refs)):
+    for ref in to_list(refs):
         if not isinstance(ref, VideoRef | LivePhotoRef | AniRef):
             continue
         url = str(getattr(ref, "thumb_url", "") or "")
@@ -127,4 +199,4 @@ async def prepare_video_thumbs(
     return {url: path for url, path in zip(wanted, results, strict=True) if path is not None}
 
 
-__all__ = ["fetch_video_thumb", "prepare_video_thumbs", "shrink_to_thumbnail"]
+__all__ = ["VideoCover", "fetch_video_thumb", "prepare_video_thumbs", "shrink_to_thumbnail"]

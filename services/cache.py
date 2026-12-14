@@ -283,7 +283,7 @@ class CacheParseResult(BaseModel):
     #:
     #: 缺失/低版本的 **twitter** 条目会被判为旧格式重新解析 —— 否则用户重发链接
     #: 命中的还是旧正文，症状与"没修"一模一样。
-    #: 其它平台不检查（它们的正文格式没变，让条目重解析只会白白重下媒体）。
+    #: 各平台按实际变动单独设置最低版本，避免无关媒体重新上传。
     content_version: int = 0
 
 
@@ -295,7 +295,7 @@ class CacheParseResult(BaseModel):
 FOOTER_META_FIELDS_VERSION = 1
 
 
-#: ``CacheParseResult.content_version`` 的**当前写入版本**（仅 twitter 检查）。
+#: ``CacheParseResult.content_version`` 的**当前写入版本**。
 #:
 #: - 1 = 正文可能含 lib 层标记（twitter 长文 richtext 粗体 ``**``，2026-10-13）。
 #: - 2 = **粗体区间换算修正**（2026-10-15）：服务端的 ``from_index``/``to_index`` 是
@@ -320,6 +320,7 @@ FOOTER_META_FIELDS_VERSION = 1
 #: - 14 = 原生 X status；结果层和持久层共用同一个写版本。
 #: - 15 = 共享 Document 及媒体来源下标；旧条目沿用原有读门槛。
 CONTENT_VERSION = _CACHE_CONTENT_VERSION
+YOUTUBE_VIDEO_COVER_VERSION = 17
 
 
 class CacheMedia(BaseModel):
@@ -433,6 +434,9 @@ class PersistentCache:
         minimum = minimum_content_version(
             entry.parse_result.platform, x_status=_is_x_status_cache(entry.parse_result, url),
         )
+        # 富文本复用 file_id 时不能替换旧视频内的缩略图。只重建视频，保留帖子和预告缓存。
+        if entry.parse_result.platform == "youtube" and any(m.type == CacheMediaType.VIDEO for m in entry.media or ()):
+            minimum = max(minimum, YOUTUBE_VIDEO_COVER_VERSION)
         if minimum and entry.parse_result.content_version < minimum:
             self.logger.debug(
                 f"{entry.parse_result.platform} 缓存内容版本过旧 "

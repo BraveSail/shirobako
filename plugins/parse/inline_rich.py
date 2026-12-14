@@ -29,6 +29,7 @@ from pyrogram.types import (
 )
 
 from log import logger
+from plugins.parse.covers import VideoCover
 from plugins.parse.notes import ParseNote, append_content_blocks, note_block
 
 if TYPE_CHECKING:
@@ -246,13 +247,21 @@ def build_delivery_blocks(
     return rendered
 
 
+def can_cache_video_cover(result, media: Sequence[InputRichMessageMedia]) -> bool:
+    # Cached rich blocks reference an immutable document. A missing thumbnail cannot
+    # be attached later, so don't cache a failed fetch or a cover-disabled YT upload.
+    if getattr(getattr(result, "platform", None), "id", None) != "youtube":
+        return True
+    return all(not isinstance(item.media, InputMediaVideo) or bool(item.media.thumb) for item in media)
+
+
 def build_rich_media(
     media_refs: Sequence[AnyMediaRef],
     processed_list: list[ProcessedMedia],
     *,
     video_cover: bool = True,
     is_sensitive: bool = False,
-    video_thumbs: Mapping[str, Path] | None = None,
+    video_thumbs: Mapping[str, Path | VideoCover] | None = None,
     quoted_media_count: int = 0,
     reply_media_count: int = 0,
 ) -> tuple[list[InputRichMessageMedia], list[str], dict[str, Any], list[str], list[str], list[str]]:
@@ -314,11 +323,14 @@ def build_rich_media(
                     item = InputMediaAnimation(media=file_path_str, has_spoiler=is_sensitive)
                 case VideoFile():
                     thumb_url = str(getattr(media_ref, "thumb_url", "") or "")
+                    prepared = thumbs.get(thumb_url) if video_cover else None
+                    thumb = prepared.thumb if isinstance(prepared, VideoCover) else prepared
+                    cover = prepared.photo if isinstance(prepared, VideoCover) else thumb_url
                     item = InputMediaVideo(
                         media=file_path_str,
                         has_spoiler=is_sensitive,
-                        thumb=thumbs.get(thumb_url),
-                        video_cover=thumb_url if video_cover else None,
+                        thumb=thumb,
+                        video_cover=cover if video_cover else None,
                         duration=duration,
                         width=width,
                         height=height,
@@ -930,6 +942,22 @@ async def upload_media_for_cache(
                 # (编辑时用的是这份 file_id, 原来的 thumb 已经不在参数里了)。
                 thumb_path = getattr(inner, "thumb", None)
                 thumb = await cli.save_file(thumb_path) if thumb_path else None
+                # Inline uploads bypass InputMediaVideo.write. Include the same local cover
+                # as ordinary/guest delivery while the document can still be given a thumbnail.
+                local_cover = getattr(inner, "video_cover", None)
+                video_cover = None
+                if isinstance(local_cover, Path) and local_cover.is_file():
+                    try:
+                        uploaded_cover = await cli.invoke(raw.functions.messages.UploadMedia(
+                            peer=raw.types.InputPeerSelf(),
+                            media=raw.types.InputMediaUploadedPhoto(file=await cli.save_file(local_cover)),
+                        ))
+                        photo = uploaded_cover.photo
+                        video_cover = raw.types.InputPhoto(
+                            id=photo.id, access_hash=photo.access_hash, file_reference=photo.file_reference,
+                        )
+                    except Exception as exc:
+                        logger.warning("Inline cover upload failed, retaining thumbnail: {}", type(exc).__name__)
                 attributes: list[raw.base.DocumentAttribute] = [
                     raw.types.DocumentAttributeVideo(
                         duration=int(getattr(inner, "duration", 0) or 0),
@@ -949,6 +977,7 @@ async def upload_media_for_cache(
                             file=await cli.save_file(source),
                             mime_type=getattr(inner, "mime_type", None) or "video/mp4",
                             thumb=thumb,
+                            video_cover=video_cover,
                             attributes=attributes,
                         ),
                     )

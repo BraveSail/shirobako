@@ -43,6 +43,7 @@ from plugins.parse.inline_rich import (
     build_rich_media,
     cache_media_blocks,
     cached_rich_message,
+    can_cache_video_cover,
     edit_inline_rich_message,
     has_structured_body,
     result_summary_text,
@@ -325,6 +326,8 @@ async def _upload_and_cache_inline_media(
     才能换成上传媒体引用 (见 ``inline_rich.rich_cache_entry``)。
     """
     upload_options = {"preserve_animations": True} if has_structured_body(parse_result) else {}
+    # Pre-upload replaces local items with file IDs. Check cover availability before the swap.
+    cacheable = can_cache_video_cover(parse_result, media)
     uploaded = await upload_media_for_cache(cli, media, **upload_options)
     if not uploaded:
         return None
@@ -347,6 +350,8 @@ async def _upload_and_cache_inline_media(
         # 原始 URL 同进缓存: 正文外链图在缓存命中时也换成上传媒体引用
         urls=media_urls,
     )
+    if not cacheable:
+        return entry
     await persistent_cache.set(raw_url, entry)
     logger.info(
         f"inline 媒体已写 file_id 缓存: count={len(uploaded)} "
@@ -428,7 +433,10 @@ async def inline_result_download(cli: Client, chosen_result: ChosenInlineResult)
         try:
             media_refs = to_list(parse_result.media)
             video_thumbs = (
-                await prepare_video_thumbs(media_refs, platform=parse_result.platform)
+                await prepare_video_thumbs(
+                    media_refs, platform=parse_result.platform, processed_list=result.processed_list,
+                    fallback_thumbnail=getattr(getattr(parse_result, "info", None), "fallback_thumbnail", ""),
+                )
                 if config.video_cover
                 else {}
             )
