@@ -113,10 +113,19 @@ def download_sabr(payload: dict[str, Any], diagnostics: dict, timing: dict) -> s
             overlap = reply.get("overlapMs")
             if type(overlap) is not int or overlap < seconds * 1000:
                 return _failed(diagnostics, "short")
+            audio_offset_ms = reply.get("audioOffsetMs")
+            if type(audio_offset_ms) is not int:
+                return _failed(diagnostics, "sabr")
             timing["overlap_ms"] = overlap
+        else:
+            audio_offset_ms = 0
+        # FFmpeg rebases each input independently. Seek only the earlier track
+        # to the common live start, keeping keyframe preroll for stream copy.
         mux = subprocess.run([
             "ffmpeg", "-nostdin", "-v", "error", "-n",
+            *(["-ss", f"{audio_offset_ms}ms"] if audio_offset_ms > 0 else []),
             "-protocol_whitelist", "file", "-i", "capture.f1.mp4.part",
+            *(["-ss", f"{-audio_offset_ms}ms"] if audio_offset_ms < 0 else []),
             "-protocol_whitelist", "file", "-i", "capture.f2.m4a.part",
             "-map", "0:v:0", "-map", "1:a:0", "-c", "copy",
             *(["-t", str(seconds)] if seconds else []), "-movflags", "+faststart", "capture.mp4",

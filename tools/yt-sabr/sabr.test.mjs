@@ -119,7 +119,7 @@ async function liveCapture(mode) {
 }
 
 test('stop a live capture after both queued tracks drain', async () => {
-  expect(await liveCapture('complete')).toMatchObject({ kind: 'ok', overlapMs: 16000 });
+  expect(await liveCapture('complete')).toMatchObject({ kind: 'ok', overlapMs: 16000, audioOffsetMs: 1000 });
 });
 
 test('short audio, stream rejection and a premature abort cannot publish a clip', async () => {

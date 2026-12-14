@@ -70,7 +70,7 @@ def test_fresh_session_and_proxy_follow_the_entire_download(session, mode, proxy
     elif mode == "replay":
         # A completed live broadcast with a positive duration is a normal VOD.
         session.page["videoDetails"]["isLiveContent"] = True
-    session.run.side_effect = [reply(overlapMs=16000), SimpleNamespace(returncode=0)]
+    session.run.side_effect = [reply(overlapMs=16000, audioOffsetMs=976), SimpleNamespace(returncode=0)]
     status, diagnostics, timing = execute(session, seconds, proxy)
     assert status == "ok" and not diagnostics
     session.watch.assert_awaited_once_with(VIDEO, proxy=proxy, cookie={"SID": "cookie-secret"}, timeout=8)
@@ -90,8 +90,9 @@ def test_fresh_session_and_proxy_follow_the_entire_download(session, mode, proxy
     assert [args[i + 1] for i, key in enumerate(args) if key == "-protocol_whitelist"] == ["file", "file"]
     if seconds:
         assert args[args.index("-t") + 1] == "15" and timing["overlap_ms"] == 16000
+        assert args.index("-ss") < args.index("-i") and args[args.index("-ss") + 1] == "976ms"
     else:
-        assert "-t" not in args and "overlap_ms" not in timing
+        assert "-ss" not in args and "-t" not in args and "overlap_ms" not in timing
     assert timing["sabr_video_itag"] == 399 and timing["sabr_audio_itag"] == 140
 
 
@@ -100,7 +101,7 @@ def test_scheduled_end_time_does_not_stop_a_live_broadcast(session, now):
     set_live(session)
     session.page["microformat"] = {"playerMicroformatRenderer": {
         "liveBroadcastDetails": {"isLiveNow": now, "endTimestamp": "2099-12-13T19:30:00Z"}}}
-    session.run.side_effect = [reply(overlapMs=16000), SimpleNamespace(returncode=0)]
+    session.run.side_effect = [reply(overlapMs=16000, audioOffsetMs=0), SimpleNamespace(returncode=0)]
     assert execute(session, 15)[0] == "ok"
 
 
@@ -190,6 +191,15 @@ def test_live_requires_confirmed_overlap_before_mux(session, overlap):
     session.run.assert_called_once()
 
 
+@pytest.mark.parametrize("fields", [{}, {"audioOffsetMs": False}, {"audioOffsetMs": "976"}, {"audioOffsetMs": 1.5}])
+def test_live_requires_valid_track_offset_before_mux(session, fields):
+    set_live(session)
+    session.run.side_effect = [reply(overlapMs=16000, **fields)]
+    status, diagnostics, _ = execute(session, 15)
+    assert status == "unavailable" and diagnostics["reason"] == "sabr"
+    session.run.assert_called_once()
+
+
 @pytest.mark.parametrize("seconds", [0, 15])
 @pytest.mark.parametrize(("kind", "detail"), [
     ("rejected", "状态 3"), ("http", "POST /videoplayback [SABR]  HTTP 403  5.40s"),
@@ -199,7 +209,7 @@ def test_media_failure_never_starts_a_second_backend(session, seconds, kind, det
     if seconds:
         set_live(session)
     session.run.side_effect = (
-        [reply(overlapMs=15000), SimpleNamespace(returncode=1)] if kind == "mux"
+        [reply(overlapMs=15000, audioOffsetMs=0), SimpleNamespace(returncode=1)] if kind == "mux"
         else [reply(kind, status=403, ms=5400)]
     )
     status, diagnostics, _ = execute(session, seconds)

@@ -77,6 +77,7 @@ export async function download(input, request = fetch, createStream = config => 
   let failure, stopTask;
   let complete = false;
   let overlap = 0;
+  let videoStartMs, audioStartMs;
   let started = performance.now();
   const ms = () => Math.round(performance.now() - started);
   const stream = createStream({
@@ -107,6 +108,9 @@ export async function download(input, request = fetch, createStream = config => 
   if (stream.isLive !== live) return { kind: 'mismatch' };
   if (live) {
     stream.on('trackStateUpdate', tracks => {
+      // The files start at the first completed segments, even if the buffer later slides.
+      videoStartMs ??= tracks.video.bufferedRangeSummary?.startTimeMs;
+      audioStartMs ??= tracks.audio.bufferedRangeSummary?.startTimeMs;
       overlap = overlapMs(tracks);
       if (overlap < 16000 || stopTask || complete || failure) return;
       // MEDIA_END enqueues the last segment immediately before this event.
@@ -147,7 +151,9 @@ export async function download(input, request = fetch, createStream = config => 
     if (failure) return failure;
     if (sizes.some(n => !n)) return { kind: 'empty' };
     if (live && overlap < 15000) return { kind: 'short' };
-    return { kind: 'ok', video: video.itag, audio: audio.itag, overlapMs: overlap };
+    const result = { kind: 'ok', video: video.itag, audio: audio.itag, overlapMs: overlap };
+    if (live) result.audioOffsetMs = audioStartMs - videoStartMs;
+    return result;
   } catch {
     await stream.abort().catch(() => {});
     await Promise.allSettled(writes);
