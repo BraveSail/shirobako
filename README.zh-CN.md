@@ -82,6 +82,9 @@
 任选 GHCR 镜像或本地构建。两份 Compose 使用相同的项目名、宿主机网络及
 `./data` / `./logs` 绑定挂载，不要分别启动两套实例。
 
+下载 YouTube 视频或直播还需在宿主机单独运行 [bgutil-provider 2.0.2](doc/youtube-native-download.md)，
+监听 `http://127.0.0.1:4416`。镜像内置 yt-dlp Python 库和 PO Token 插件，音视频统一由 Bun 和 googlevideo 通过 SABR 下载。
+
 ```bash
 git clone https://github.com/BraveSail/shirobako.git
 cd shirobako

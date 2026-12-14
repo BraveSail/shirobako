@@ -1,5 +1,6 @@
 """Exercise SABR-only dispatch with a fresh watch page and isolated subprocesses."""
 import json
+from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -30,6 +31,8 @@ def session(monkeypatch, tmp_path):
     helper = tmp_path / "sabr.mjs"
     helper.touch()
     watch = AsyncMock(return_value=(page, '"INNERTUBE_CLIENT_VERSION":"2.20261210.10.00"'))
+    player = Mock(return_value=(page, "fixture-token-secret", "2.20261210.10.00", "fixture-ua"))
+    monkeypatch.setattr(sabr, "_resolve_player", player)
     prepare = AsyncMock(wraps=sabr.video._prepare_stream_urls)
     run = Mock(side_effect=AssertionError("unexpected subprocess or fallback"))
     monkeypatch.setattr(sabr, "_HELPER", helper)
@@ -37,7 +40,7 @@ def session(monkeypatch, tmp_path):
     monkeypatch.setattr(sabr.video, "_fetch_watch_page", watch)
     monkeypatch.setattr(sabr.video, "_prepare_stream_urls", prepare)
     monkeypatch.setattr(sabr.subprocess, "run", run)
-    return SimpleNamespace(page=page, watch=watch, prepare=prepare, run=run, helper=helper)
+    return SimpleNamespace(page=page, watch=watch, player=player, prepare=prepare, run=run, helper=helper)
 
 
 def execute(session, seconds=0, proxy=PROXY):
@@ -74,12 +77,15 @@ def test_fresh_session_and_proxy_follow_the_entire_download(session, mode, proxy
     status, diagnostics, timing = execute(session, seconds, proxy)
     assert status == "ok" and not diagnostics
     session.watch.assert_awaited_once_with(VIDEO, proxy=proxy, cookie={"SID": "cookie-secret"}, timeout=8)
+    session.player.assert_called_once()
+    assert session.player.call_args.args[:4] == (VIDEO, session.watch.return_value[1], {"SID": "cookie-secret"}, proxy)
     session.prepare.assert_awaited_once()
     assert session.prepare.await_args.kwargs["proxy"] == proxy
     bun, mux = session.run.call_args_list
     assert bun.args[0] == ["bun", str(session.helper)]
     data = json.loads(bun.kwargs["input"])
     assert "cookie-secret" not in str(data)
+    assert data["clientName"] == 2 and data["poToken"] == "fixture-token-secret" and data["ua"] == "fixture-ua"
     assert data["id"] == VIDEO and data["url"] == SOURCE and data["proxy"] == proxy
     assert data["liveSeconds"] == seconds and data["version"] == "2.20261210.10.00"
     assert data["config"] == "AA==" and data["formats"] == session.page["streamingData"]["adaptiveFormats"]
@@ -216,3 +222,45 @@ def test_media_failure_never_starts_a_second_backend(session, seconds, kind, det
     assert status == "unavailable" and detail in error_detail(diagnostics)
     assert session.run.call_count == (2 if kind == "mux" else 1)
     session.watch.assert_awaited_once()
+
+
+@pytest.mark.parametrize(("change", "reason"), [
+    ("wrong-id", "mismatch"), ("wrong-mode", "mismatch"), ("restricted", "login"),
+    ("drm", "drm"), ("no-token", "po-token"), ("no-player", "player"), ("no-source", "no-source"),
+])
+def test_mweb_response_is_checked_independently(session, change, reason):
+    player = deepcopy(session.page)
+    if change == "wrong-id":
+        player["videoDetails"]["videoId"] = "ABCDEFGHIJK"
+    elif change == "wrong-mode":
+        player["videoDetails"]["isLive"] = True
+    elif change == "restricted":
+        player["playabilityStatus"]["status"] = "LOGIN_REQUIRED"
+    elif change == "drm":
+        player["streamingData"]["licenseInfos"] = [{}]
+    elif change == "no-source":
+        del player["streamingData"]["serverAbrStreamingUrl"]
+    token = "" if change == "no-token" else "secret"
+    session.player.return_value = None if change == "no-player" else (player, token, "2.0", "fixture-ua")
+    status, diagnostics, _ = execute(session)
+    assert status == "unavailable" and diagnostics["reason"] == reason
+    session.player.assert_called_once()
+    session.prepare.assert_not_awaited()
+    session.run.assert_not_called()
+
+
+def test_mweb_token_is_never_paired_with_web_stream(session):
+    player = deepcopy(session.page)
+    player["streamingData"]["serverAbrStreamingUrl"] = SOURCE + "&client=mweb"
+    session.player.return_value = (player, "fixture-token-secret", "2.0", "mweb-ua")
+    session.run.side_effect = [reply("rejected", sps_first=2, sps_last=3, sps_changes=1, sps_at_ms=60769,
+                                     media_ms=60769, sabr_requests=5, token="secret")]
+    status, diagnostics, timing = execute(session)
+    assert status == "unavailable" and diagnostics["reason"] == "rejected"
+    session.run.assert_called_once()
+    data = json.loads(session.run.call_args.kwargs["input"])
+    assert data["url"].endswith("&client=mweb") and data["poToken"] == "fixture-token-secret"
+    assert data["version"] == "2.0" and data["ua"] == "mweb-ua"
+    assert timing["sps_first"] == 2 and timing["sps_last"] == 3 and timing["sps_changes"] == 1
+    assert timing["sps_at_ms"] == timing["media_ms"] == 60769 and timing["sabr_requests"] == 5
+    assert "第 5 次请求，媒体进度 60.769 秒，初始状态 2" in error_detail(diagnostics)

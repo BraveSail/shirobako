@@ -85,6 +85,10 @@ On a Linux host with Redis available (default: `redis://127.0.0.1:6379/0`),
 use either the published image or a local build. Both Compose files use host networking,
 the same project name and `./data` / `./logs` bind mounts. Do not start both as separate deployments.
 
+YouTube downloads also require [bgutil-provider 2.0.2](doc/youtube-native-download.md) on the host at
+`http://127.0.0.1:4416`. The image includes the yt-dlp Python client and its PO Token plugin.
+Bun and googlevideo handle all media transfers over SABR.
+
 ```bash
 git clone https://github.com/BraveSail/shirobako.git
 cd shirobako

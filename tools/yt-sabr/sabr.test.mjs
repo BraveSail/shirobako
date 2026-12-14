@@ -1,4 +1,6 @@
 import { expect, test } from 'bun:test';
+import { StreamProtectionStatus, UMPPartId, VideoPlaybackAbrRequest } from 'googlevideo/protos';
+import { SabrStream } from 'googlevideo/sabr-stream';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -31,18 +33,28 @@ test('real googlevideo surfaces a terminal 403 once without the signed URL', asy
   const directory = mkdtempSync(join(tmpdir(), 'sabr-test-'));
   try {
     process.chdir(directory);
-    let calls = 0;
+    const token = Buffer.from('fixture-only-secret-token\xff', 'latin1');
+    const version = '2.20261210.00.00';
+    const requests = [];
     const reply = await download({
       id: 'qs4j3lmp0tQ', duration: 25, url: 'https://r.googlevideo.com/videoplayback?sig=secret',
-      formats: [av1, audio], version: '2.0', config: 'AA==', ua: 'fixture', proxy: 'http://user:secret@localhost:1234',
+      formats: [av1, audio], clientName: 2, version, poToken: token.toString('base64url'),
+      config: 'AA==', ua: 'fixture', proxy: 'http://user:secret@localhost:1234',
     }, async (_, options) => {
-      calls++;
-      expect(options.proxy).toBe('http://user:secret@localhost:1234');
-      expect(options.method).toBe('POST');
-      expect(options.headers.cookie).toBeUndefined();
+      requests.push(options);
       return new Response('', { status: 403 });
     });
-    expect(calls).toBe(1);
+    expect(requests).toHaveLength(1);
+    const [options] = requests;
+    expect(options.proxy).toBe('http://user:secret@localhost:1234');
+    expect(options.method).toBe('POST');
+    expect(options.headers.cookie).toBeUndefined();
+    expect(options.headers['user-agent']).toBe('fixture');
+    const { streamerContext } = VideoPlaybackAbrRequest.decode(options.body);
+    expect(streamerContext.clientInfo).toMatchObject({ clientName: 2, clientVersion: version });
+    expect([...streamerContext.poToken]).toEqual([...token]);
+    expect(reply.sabr_requests).toBe(1);
+    expect(JSON.stringify(reply)).not.toContain(token.toString('base64url'));
     expect(reply.kind).toBe('http');
     expect(reply.status).toBe(403);
     expect(JSON.stringify(reply)).not.toContain('secret');
@@ -61,6 +73,38 @@ test('measure the shared live timeline, ignoring disjoint and incomplete ranges'
   expect(overlapMs(state(16000, 16000))).toBe(15000);
   expect(overlapMs(state(500, 18000))).toBe(0);
   expect(overlapMs({ video: {}, audio: {} })).toBe(0);
+});
+
+test('VOD stops on late rejection and reports progress at the status change', async () => {
+  const cwd = process.cwd();
+  const directory = mkdtempSync(join(tmpdir(), 'sabr-vod-'));
+  try {
+    process.chdir(directory);
+    let stream;
+    let calls = 0;
+    const reply = await download({
+      id: 'q1LivRdY45E', formats: [av1, audio], clientName: 2, version: '2.0', poToken: 'YWJj', config: 'AA==',
+      url: 'https://r.googlevideo.com/videoplayback',
+    }, async () => {
+      calls++;
+      if (calls > 2) throw new Error('Unexpected retry');
+      const progress = calls === 1 ? 14000 : 60769;
+      stream.emit('trackStateUpdate', { ...state(11000, 10000), buffered: progress });
+      const payload = StreamProtectionStatus.encode({ status: calls === 1 ? 2 : 3 }).finish();
+      // A short UMP part encodes both its type and its length in one byte each.
+      return new Response(Uint8Array.of(UMPPartId.STREAM_PROTECTION_STATUS, payload.length, ...payload), {
+        headers: { 'content-type': 'application/vnd.yt-ump' },
+      });
+    }, config => (stream = new SabrStream(config)));
+    expect(calls).toBe(2);
+    expect(reply).toMatchObject({
+      kind: 'rejected', sps_first: 2, sps_last: 3, sps_changes: 1,
+      sps_at_ms: 60769, media_ms: 60769, sabr_requests: 2,
+    });
+  } finally {
+    process.chdir(cwd);
+    rmSync(directory, { recursive: true });
+  }
 });
 
 async function liveCapture(mode) {
@@ -83,6 +127,7 @@ async function liveCapture(mode) {
       const videoStream = track();
       const audioStream = track();
       events.trackStateUpdate(state(22000, 14000));
+      if (mode === 'reject') events.streamProtectionStatusUpdate({ status: 2 });
       if (mode === 'short') {
         controllers.forEach(c => c.close());
       } else {
@@ -100,13 +145,13 @@ async function liveCapture(mode) {
   try {
     process.chdir(directory);
     const result = await download({
-      id: 'qs4j3lmp0tQ', liveSeconds: 15, formats: [av1, audio],
+      id: 'qs4j3lmp0tQ', liveSeconds: 15, formats: [av1, audio], clientName: 2, version: '2.0', poToken: 'YWJj',
       url: 'https://r.googlevideo.com/videoplayback',
     }, undefined, () => stream);
     expect(options).toMatchObject({ isPostLiveDvr: false, maxRetries: 0 });
     expect(options).not.toHaveProperty('startTimeMs');
+    if (mode === 'complete' || mode === 'reject') expect(aborted).toBe(true);
     if (mode === 'complete') {
-      expect(aborted).toBe(true);
       for (const file of ['capture.f1.mp4.part', 'capture.f2.m4a.part']) {
         expect([...readFileSync(file)]).toEqual([1, 2, 3]);
       }
@@ -122,8 +167,19 @@ test('stop a live capture after both queued tracks drain', async () => {
   expect(await liveCapture('complete')).toMatchObject({ kind: 'ok', overlapMs: 16000, audioOffsetMs: 1000 });
 });
 
-test('short audio, stream rejection and a premature abort cannot publish a clip', async () => {
+test('rejection overrides a pending live completion after both tracks reached the cutoff', async () => {
+  expect(await liveCapture('reject')).toMatchObject({
+    kind: 'rejected', sps_first: 2, sps_last: 3, sps_changes: 1,
+    sps_at_ms: 16000, media_ms: 16000, sabr_requests: 0,
+  });
+});
+
+test('short audio and a premature abort cannot publish a clip', async () => {
   expect((await liveCapture('short')).kind).toBe('short');
-  expect((await liveCapture('reject')).kind).toBe('rejected');
   expect((await liveCapture('external')).kind).toBe('stream');
+});
+
+test('a missing MWEB token never starts media requests', async () => {
+  const reply = await download({ clientName: 2, version: '2.0', formats: [av1, audio] });
+  expect(reply).toMatchObject({ kind: 'po-token', sabr_requests: 0 });
 });

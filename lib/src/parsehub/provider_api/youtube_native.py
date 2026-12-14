@@ -69,7 +69,7 @@ async def _worker(folder: Path, timeout: int, **request: Any) -> dict[str, Any]:
         "PATH", "SYSTEMROOT", "WINDIR", "TMP", "TEMP", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR", "LANG", "LC_ALL",
     }}
     home = str(folder)
-    env.update(PARSEHUB_DUMP_RAW="0", HOME=home, XDG_CACHE_HOME=home, XDG_CONFIG_HOME=home)
+    env.update(PARSEHUB_DUMP_RAW="0", YTDLP_NO_PLUGINS="1", HOME=home, XDG_CACHE_HOME=home, XDG_CONFIG_HOME=home)
     start = monotonic_ns()
     request["_dispatch_ns"] = start
     outcome = "interrupted"
@@ -114,9 +114,11 @@ async def _worker(folder: Path, timeout: int, **request: Any) -> dict[str, Any]:
         fields = []
         if isinstance(timing, dict):
             for key in ("worker_start_ms", "worker_total_ms", "sabr_ms", "sabr_video_itag",
-                        "sabr_audio_itag", "live_seconds", "overlap_ms"):
+                        "sabr_audio_itag", "live_seconds", "overlap_ms", "player_ms", "po_ms", "ad_wait_ms",
+                        "sps_first", "sps_last", "sps_changes", "sps_at_ms", "media_ms", "sabr_requests"):
                 value = timing.get(key)
-                if type(value) in (int, float) and 0 <= value <= 1_000_000:
+                limit = 86_400_000 if key in ("media_ms", "sps_at_ms") else 1_000_000
+                if type(value) in (int, float) and 0 <= value <= limit:
                     fields.append(f"{key}={value:.3f}".rstrip("0").rstrip("."))
         if detail:
             fields.append(detail.replace("\n", " | "))

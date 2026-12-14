@@ -70,6 +70,13 @@ function networkError(e, fallback) {
 }
 
 export async function download(input, request = fetch, createStream = config => new SabrStream(config)) {
+  const metrics = { sabr_requests: 0, sps_changes: 0, media_ms: 0 };
+  const result = await transfer(input, request, createStream, metrics);
+  return { ...result, ...metrics };
+}
+
+async function transfer(input, request, createStream, metrics) {
+  if (input.clientName !== 2 || !input.version || !input.poToken) return { kind: 'po-token' };
   const live = input.liveSeconds === 15;
   const tracks = selectTracks(input.formats);
   if (!tracks) return { kind: 'no-tracks' };
@@ -82,15 +89,18 @@ export async function download(input, request = fetch, createStream = config => 
   const ms = () => Math.round(performance.now() - started);
   const stream = createStream({
     videoId: input.id,
+    // A single, full GVS token bound to the same MWEB response and video.
+    poToken: input.poToken,
     serverAbrStreamingUrl: mediaURL(input.url).href,
     videoPlaybackUstreamerConfig: input.config,
     formats: tracks,
-    clientInfo: { clientName: 1, clientVersion: input.version },
+    clientInfo: { clientName: input.clientName, clientVersion: input.version },
     async fetchFunction(url, options) {
       started = performance.now();
       try {
         const endpoint = mediaURL(url);
         // The parent can still identify the last request if its total deadline fires first.
+        metrics.sabr_requests++;
         writeFileSync('sabr-request', '');
         const res = await request(endpoint, { ...options, redirect: 'error',
           ...(input.proxy ? { proxy: input.proxy } : {}),
@@ -112,6 +122,7 @@ export async function download(input, request = fetch, createStream = config => 
       videoStartMs ??= tracks.video.bufferedRangeSummary?.startTimeMs;
       audioStartMs ??= tracks.audio.bufferedRangeSummary?.startTimeMs;
       overlap = overlapMs(tracks);
+      metrics.media_ms = Math.max(metrics.media_ms, overlap);
       if (overlap < 16000 || stopTask || complete || failure) return;
       // MEDIA_END enqueues the last segment immediately before this event.
       // Let both reader promises drain to disk before abort clears their queues.
@@ -122,10 +133,23 @@ export async function download(input, request = fetch, createStream = config => 
         void stream.abort().catch(() => {});
       });
     });
-  } else if (video.contentLength > 0 && audio.contentLength > 0) {
-    writeFileSync('expected-bytes', String(video.contentLength + audio.contentLength));
+  } else {
+    if (video.contentLength > 0 && audio.contentLength > 0) {
+      writeFileSync('expected-bytes', String(video.contentLength + audio.contentLength));
+    }
+    stream.on('trackStateUpdate', tracks => {
+      // The rolling buffer drops old segments. Use the shared end on the VOD timeline.
+      if (Number.isFinite(tracks.buffered)) metrics.media_ms = Math.max(metrics.media_ms, Math.floor(tracks.buffered));
+    });
   }
   stream.on('streamProtectionStatusUpdate', ({ status }) => {
+    if (![1, 2, 3].includes(status)) return;
+    metrics.sps_first ??= status;
+    if (metrics.sps_last !== status) {
+      if (metrics.sps_last) metrics.sps_changes++;
+      metrics.sps_last = status;
+      metrics.sps_at_ms = metrics.media_ms;
+    }
     if (status === 3) {
       failure = { kind: 'rejected', ms: ms() };
       void stream.abort().catch(() => {});

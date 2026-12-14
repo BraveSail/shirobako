@@ -40,6 +40,7 @@ def test_live_sync(tmp_path, monkeypatch, offset_ms, rebased):
            *flags, "-output_ts_offset", str(audio_clock + 1024 / 48000), "140.mp4")
 
     prepared = {
+        "clientName": 2, "poToken": "YWJj",
         "id": "qs4j3lmp0tQ", "liveSeconds": 15, "version": "2.0", "config": "AA==", "ua": "fixture",
         "url": "https://r.googlevideo.com/videoplayback?source=yt_live_broadcast", "proxy": "http://proxy.invalid",
         "formats": [
