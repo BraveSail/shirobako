@@ -75,6 +75,7 @@ def session(monkeypatch, tmp_path):
     monkeypatch.setattr(sabr, "shutil", SimpleNamespace(which=lambda _: "bun"))
     monkeypatch.setattr(YoutubeDL, "urlopen", respond)
     monkeypatch.setattr(pot, "_resolve_abr", prepare)
+    monkeypatch.setattr(sabr, "_run_bun", run)
     monkeypatch.setattr(sabr, "subprocess", SimpleNamespace(run=run, PIPE=-1, DEVNULL=-3))
     return SimpleNamespace(page=page, watch=watch, player=player, prepare=prepare, run=run, helper=helper,
                            credentials=credentials)

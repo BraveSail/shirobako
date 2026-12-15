@@ -1,5 +1,7 @@
+import { VideoPlaybackAbrRequest } from 'googlevideo/protos';
 import { SabrStream } from 'googlevideo/sabr-stream';
 import { buildSabrFormat, EnabledTrackTypes } from 'googlevideo/utils';
+import { createInterface } from 'node:readline';
 import { closeSync, openSync, writeFileSync, writeSync } from 'node:fs';
 
 const tier = f => Number.parseInt(f.qualityLabel, 10) || f.height || 0;
@@ -69,19 +71,21 @@ function networkError(e, fallback) {
   return names.find(name => e?.name === name || e?.code === name) ?? fallback;
 }
 
-export async function download(input, request = fetch, createStream = config => new SabrStream(config)) {
+export async function download(input, request = fetch, createStream = config => new SabrStream(config), refresh) {
   const metrics = { sabr_requests: 0, sps_changes: 0, media_ms: 0 };
-  const result = await transfer(input, request, createStream, metrics);
+  const result = await transfer(input, request, createStream, metrics, refresh);
   return { ...result, ...metrics };
 }
 
-async function transfer(input, request, createStream, metrics) {
+async function transfer(input, request, createStream, metrics, refresh) {
   if (input.clientName !== 2 || !input.version || !input.poToken) return { kind: 'po-token' };
   const live = input.liveSeconds === 15;
   const tracks = selectTracks(input.formats);
   if (!tracks) return { kind: 'no-tracks' };
   const [video, audio] = tracks;
   let failure, stopTask;
+  let pending = false;
+  let replacement;
   let complete = false;
   let overlap = 0;
   let videoStartMs, audioStartMs;
@@ -89,7 +93,6 @@ async function transfer(input, request, createStream, metrics) {
   const ms = () => Math.round(performance.now() - started);
   const stream = createStream({
     videoId: input.id,
-    // A single, full GVS token bound to the same MWEB response and video.
     poToken: input.poToken,
     serverAbrStreamingUrl: mediaURL(input.url).href,
     videoPlaybackUstreamerConfig: input.config,
@@ -99,6 +102,31 @@ async function transfer(input, request, createStream, metrics) {
       started = performance.now();
       try {
         const endpoint = mediaURL(url);
+        // googlevideo 5.2 fires its mint callback without awaiting it. Wait at
+        // the POST boundary so even a fast download uses the new token on the
+        // very next request. A terminal status in the same response wins.
+        if (failure) throw new Error('Stream failed');
+        if (pending && refresh && !complete && !options.signal?.aborted) {
+          pending = false;
+          try {
+            const token = await refresh();
+            if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{1,4096}={0,2}$/.test(token)) {
+              throw new Error('Missing token');
+            }
+            replacement = Buffer.from(token, 'base64url');
+            if (!replacement.length) throw new Error('Empty token');
+          } catch {
+            failure ??= { kind: 'po-token' };
+            throw new Error('Token refresh failed');
+          }
+        }
+        if (failure || complete || options.signal?.aborted) throw new Error('Stream stopped');
+        if (replacement) {
+          const body = VideoPlaybackAbrRequest.decode(options.body);
+          body.streamerContext.poToken = replacement;
+          options = { ...options, body: VideoPlaybackAbrRequest.encode(body).finish() };
+        }
+        started = performance.now();
         // The parent can still identify the last request if its total deadline fires first.
         metrics.sabr_requests++;
         writeFileSync('sabr-request', '');
@@ -150,6 +178,7 @@ async function transfer(input, request, createStream, metrics) {
       metrics.sps_last = status;
       metrics.sps_at_ms = metrics.media_ms;
     }
+    pending = status === 2;
     if (status === 3) {
       failure = { kind: 'rejected', ms: ms() };
       void stream.abort().catch(() => {});
@@ -190,7 +219,12 @@ async function transfer(input, request, createStream, metrics) {
 if (import.meta.main) {
   let result;
   try {
-    result = await download(await Bun.stdin.json());
+    const lines = createInterface({ input: process.stdin, crlfDelay: Infinity })[Symbol.asyncIterator]();
+    const input = JSON.parse((await lines.next()).value);
+    result = await download(input, fetch, undefined, async () => {
+      writeSync(1, 'pending\n');
+      return (await lines.next()).value;
+    });
   } catch {
     result = { kind: 'invalid' };
   }

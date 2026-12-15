@@ -1,15 +1,20 @@
-"""yt-dlp owns one playback session from the watch page to the SABR handoff."""
+"""Keep the MWEB extractor session alive through SABR stream validation."""
 from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
+from contextlib import ExitStack
 from http.cookiejar import Cookie
 from time import monotonic_ns, time
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from yt_dlp import YoutubeDL
 from yt_dlp.extractor.youtube import YoutubeIE
 from yt_dlp.extractor.youtube import _video as yt
+from yt_dlp.extractor.youtube.pot.provider import PoTokenContext, PoTokenRequest
+from yt_dlp.networking import Request, Response
 from yt_dlp_plugins.extractor.getpot_bgutil_http import BgUtilHTTPPTP
 
 from ..utils.helpers import to_int
@@ -35,9 +40,9 @@ class _StopPlayback(Exception):
 class _ProviderSession(YoutubeDL):
     def __init__(self, video_id: str, proxy: str | None):
         self.video_id = video_id
-        self.failure = None
-        self.player_ua = None
-        self.requested = set()
+        self.failure: list[Any] | None = None
+        self.player_ua: str | None = None
+        self.requested: set[tuple[str, str, str]] = set()
         super().__init__({
             "quiet": True, "logger": _Quiet(), "cachedir": False, "proxy": proxy or "",
             "socket_timeout": 8, "skip_download": True, "retries": 0, "extractor_retries": 0,
@@ -49,7 +54,7 @@ class _ProviderSession(YoutubeDL):
             }},
         }, auto_init=False)
 
-    def _route(self, req):
+    def _route(self, req: Request) -> tuple[str, str, str]:
         local = _ROUTES.get(req.url)
         if local and req.method == local[0] and req.proxies == {"all": None}:
             return *local, "BGUTIL"
@@ -71,7 +76,7 @@ class _ProviderSession(YoutubeDL):
                     return "POST", url.path, client
         raise _StopPlayback("player")
 
-    def urlopen(self, req):
+    def urlopen(self, req: Request) -> Response:
         # An extractor warning must never turn a failed request into another attempt.
         route = self._route(req)
         if self.failure or route in self.requested:
@@ -88,7 +93,7 @@ class _ProviderSession(YoutubeDL):
         # Some backends return a response before the body has arrived.
         read = response.read
 
-        def read_body(*args, **kwargs):
+        def read_body(*args: Any, **kwargs: Any) -> Any:
             try:
                 return read(*args, **kwargs)
             except Exception as exc:
@@ -124,20 +129,20 @@ class _PlaybackIE(YoutubeIE):
         self.timing = timing
 
     @classmethod
-    def ie_key(cls):
+    def ie_key(cls) -> str:
         # Keep the pinned extractor's configuration and provider lookup.
-        return YoutubeIE.ie_key()
+        return str(YoutubeIE.ie_key())
 
-    def _extract_player_response(self, client, video_id, **kwargs):
+    def _extract_player_response(self, client: str, video_id: str, **kwargs: Any) -> dict:
         # Preserve the reason before yt-dlp drops an invalid client response.
-        player = super()._extract_player_response(client, video_id, **kwargs)
+        player: dict = super()._extract_player_response(client, video_id, **kwargs)
         _validate(player, video_id, self.live_seconds)
         return player
 
-    def _download_initial_webpage(self, webpage_url, webpage_client, video_id):
+    def _download_initial_webpage(self, webpage_url: str, webpage_client: str, video_id: str) -> str:
         start = monotonic_ns()
         try:
-            page = super()._download_initial_webpage(webpage_url, webpage_client, video_id)
+            page: str | None = super()._download_initial_webpage(webpage_url, webpage_client, video_id)
             if not page:
                 raise _StopPlayback("watch")
             # Reject explicit restrictions before yt-dlp can request another client.
@@ -152,7 +157,7 @@ class _PlaybackIE(YoutubeIE):
 
 
 def _resolve_abr(ie: _PlaybackIE, source: video.SabrSource, video_id: str, player_url: str | None) -> str:
-    url = source.abr_url
+    url: str = source.abr_url
     if not source.needs_nsig:
         return url
     if player_url:
@@ -163,10 +168,56 @@ def _resolve_abr(ie: _PlaybackIE, source: video.SabrSource, video_id: str, playe
         )
         for _, response in ie._jsc_director.bulk_solve([request]):
             if response.type == yt.JsChallengeType.N:
-                resolved = video.apply_solved_n([url], response.output.results).get(url)
+                resolved: str | None = video.apply_solved_n([url], response.output.results).get(url)
                 if resolved:
                     return resolved
     raise _StopPlayback("prepare")
+
+
+def _valid_token(token: object) -> bool:
+    return isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_-]{16,4096}={0,2}", token) is not None
+
+
+class _GvsTokens:
+    """Retain the exact request created by the pinned extractor, including its binding."""
+
+    def __init__(self, director: Any, ydl: _ProviderSession, diagnostics: dict, timing: dict):
+        self._director = director
+        self._ydl = ydl
+        self._diagnostics = diagnostics
+        self._timing = timing
+        self._request: PoTokenRequest | None = None
+
+    def get_po_token(self, request: PoTokenRequest) -> str | None:
+        token: str | None = self._director.get_po_token(request)
+        if (token and request.context == PoTokenContext.GVS and request.internal_client_name == "mweb"
+                and request.video_id == self._ydl.video_id):
+            self._request = request.copy()
+        return token
+
+    def refresh(self) -> str | None:
+        if self._request is None or self._ydl.failure:
+            return None
+        # 2026.12.12 hardcodes bypass_cache=False in YoutubeIE._fetch_po_token.
+        # Reuse the native director and plugin with a copy of this playback's GVS request.
+        request = self._request.copy()
+        request.bypass_cache = True
+        self._ydl.requested.discard(("POST", "/get_pot", "BGUTIL"))
+        start = monotonic_ns()
+        try:
+            token: str | None = self._director.get_po_token(request)
+            if not self._ydl.failure and _valid_token(token):
+                return token
+        except Exception:
+            # The provider may embed credentials or a raw response in its exception.
+            pass
+        finally:
+            elapsed = (monotonic_ns() - start) / 1_000_000
+            self._timing["po_refresh_ms"] = self._timing.get("po_refresh_ms", 0) + elapsed
+            if self._ydl.failure:
+                self._diagnostics["requests"] = [self._ydl.failure]
+        self._request = None
+        return None
 
 
 def _handoff(ie: _PlaybackIE, ydl: _ProviderSession, player: dict, player_url: str | None, proxy: str | None) -> dict:
@@ -186,7 +237,7 @@ def _handoff(ie: _PlaybackIE, ydl: _ProviderSession, player: dict, player_url: s
         token = sd[yt.STREAMING_DATA_FETCH_GVS_PO_TOKEN](required=True)
     finally:
         ie.timing["po_ms"] = (monotonic_ns() - start) / 1_000_000
-    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,4096}={0,2}", token):
+    if not _valid_token(token):
         raise _StopPlayback("po-token")
     url = _resolve_abr(ie, source, ydl.video_id, player_url)
     # Never pass yt-dlp callbacks, the CookieJar or alternative download URLs to Bun.
@@ -198,35 +249,43 @@ def _handoff(ie: _PlaybackIE, ydl: _ProviderSession, player: dict, player_url: s
 
 
 def prepare_playback(video_id: str, cookies: dict[str, str], proxy: str | None, live_seconds: int,
-                     diagnostics: dict, timing: dict) -> dict | str:
-    """Stop at the native extractor's media boundary. No yt-dlp media downloader is started."""
-    with _ProviderSession(video_id, proxy) as ydl:
-        for name, value in cookies.items():
-            ydl.cookiejar.set_cookie(Cookie(0, name, value, None, False, ".youtube.com", True, True,
-                                           "/", True, True, None, True, None, None, {}, False))
-        ie = _PlaybackIE(ydl, live_seconds, timing)
-        ie.initialize()
-        url = f"https://www.youtube.com/watch?v={video_id}"
-        reason = "player"
-        try:
-            *_, responses, urls = ie._initial_extract(url, {}, url, ie._webpage_client, video_id)
-            for player in responses:
-                sd = player.get("streamingData") or {}
-                if sd.get(yt.STREAMING_DATA_CLIENT_NAME) == "mweb":
+                     diagnostics: dict, timing: dict, *,
+                     stack: ExitStack) -> tuple[dict, Callable[[], str | None]] | str:
+    """Only the owning worker may request a new token for this session."""
+    ydl = stack.enter_context(_ProviderSession(video_id, proxy))
+    for name, value in cookies.items():
+        ydl.cookiejar.set_cookie(Cookie(0, name, value, None, False, ".youtube.com", True, True,
+                                       "/", True, True, None, True, None, None, {}, False))
+    ie = _PlaybackIE(ydl, live_seconds, timing)
+    ie.initialize()
+    url = f"https://www.youtube.com/watch?v={video_id}"
+    reason = "player"
+    try:
+        *_, responses, urls = ie._initial_extract(url, {}, url, ie._webpage_client, video_id)
+        for player in responses:
+            sd = player.get("streamingData") or {}
+            if sd.get(yt.STREAMING_DATA_CLIENT_NAME) == "mweb":
+                # Adapt only this one extractor instance for its initial GVS request.
+                director = ie._pot_director
+                tokens = _GvsTokens(director, ydl, diagnostics, timing)
+                ie._pot_director = tokens
+                try:
                     result = _handoff(ie, ydl, player, urls.get("mweb"), proxy)
-                    if not ydl.failure:
-                        return result
-        except _StopPlayback as exc:
-            reason = exc.args[0]
-        except Exception:
-            # Upstream exceptions can contain raw headers, signed URLs or provider tokens.
-            if not ydl.failure:
-                raise
-        if ydl.failure:
-            diagnostics["requests"] = [ydl.failure]
-            reason = {"/watch": "watch", "/ping": "po-token", "/get_pot": "po-token",
-                      "/s/player": "prepare"}.get(ydl.failure[1], "player")
-        if reason == "not-live":
-            return reason
-        diagnostics["reason"] = reason
-        return "unavailable"
+                finally:
+                    ie._pot_director = director
+                if not ydl.failure:
+                    return result, tokens.refresh
+    except _StopPlayback as exc:
+        reason = exc.args[0]
+    except Exception:
+        # Upstream exceptions can contain raw headers, signed URLs or provider tokens.
+        if not ydl.failure:
+            raise
+    if ydl.failure:
+        diagnostics["requests"] = [ydl.failure]
+        reason = {"/watch": "watch", "/ping": "po-token", "/get_pot": "po-token",
+                  "/s/player": "prepare"}.get(ydl.failure[1], "player")
+    if reason == "not-live":
+        return reason
+    diagnostics["reason"] = reason
+    return "unavailable"

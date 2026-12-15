@@ -3,7 +3,7 @@ import asyncio
 import io
 import json
 import sys
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -63,11 +63,11 @@ def test_sabr_failure_reaches_log_and_notice_once(monkeypatch, tmp_path, logs, r
     run_in_process(monkeypatch)
     monkeypatch.setattr(sabr, "_HELPER", Mock(is_file=Mock(return_value=True)))
     monkeypatch.setattr(sabr.shutil, "which", lambda name: name)
-    prepare = Mock(return_value={"url": "https://cdn.invalid?sig=secret"})
+    prepare = Mock(return_value=({"url": "https://cdn.invalid?sig=secret"}, Mock()))
     monkeypatch.setattr(sabr, "_prepare", prepare)
     result = SimpleNamespace(returncode=1, stdout=json.dumps(reply | {"ms": 1230, "raw": "secret"}))
     command = Mock(return_value=result)
-    monkeypatch.setattr(sabr.subprocess, "run", command)
+    monkeypatch.setattr(sabr, "_run_bun", command)
     reason = refused(tmp_path)
     command.assert_called_once()
     assert len(logs) == 1 and "outcome=unavailable" in logs[0]
@@ -83,7 +83,8 @@ def test_watch_timeout_names_the_request_without_raw_text(monkeypatch, error):
     exc = type(error, (Exception,), {})("secret")
     monkeypatch.setattr(YoutubeDL, "urlopen", Mock(side_effect=exc))
     diagnostics = {}
-    assert sabr._prepare(VIDEO, None, diagnostics) == "unavailable"
+    with ExitStack() as stack:
+        assert sabr._prepare(VIDEO, None, diagnostics, stack=stack) == "unavailable"
     text = native.error_detail(diagnostics)
     assert "GET /watch [WEB]" in text and error in text and "secret" not in text
     assert ("读取响应体" in text) == (error == "ReadTimeout")

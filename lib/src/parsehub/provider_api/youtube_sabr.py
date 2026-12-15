@@ -2,6 +2,8 @@
 import json
 import shutil
 import subprocess
+from collections.abc import Callable
+from contextlib import ExitStack
 from http.cookies import CookieError, SimpleCookie
 from pathlib import Path
 from time import monotonic_ns
@@ -17,7 +19,8 @@ def _failed(diagnostics: dict, reason: str) -> str:
 
 
 def _prepare(video_id: str, cookie: str | None, diagnostics: dict, *,
-             live_seconds: int = 0, proxy: str | None = None, timing: dict | None = None) -> dict | str:
+             stack: ExitStack, live_seconds: int = 0, proxy: str | None = None,
+             timing: dict | None = None) -> tuple[dict, Callable[[], str | None]] | str:
     if timing is None:
         timing = {}
     try:
@@ -39,12 +42,40 @@ def _prepare(video_id: str, cookie: str | None, diagnostics: dict, *,
     try:
         from .youtube_pot import prepare_playback
 
-        return prepare_playback(video_id, cookies, proxy, live_seconds, diagnostics, timing)
+        return prepare_playback(video_id, cookies, proxy, live_seconds, diagnostics, timing, stack=stack)
     except Exception:
         # Never forward raw extractor errors or authentication material.
         return _failed(diagnostics, "player")
     finally:
         timing["player_ms"] = max(0, (monotonic_ns() - start) / 1_000_000 - timing.get("watch_ms", 0))
+
+
+def _run_bun(args: list[str], *, input: bytes, refresh: Callable[[], str | None],
+             timing: dict) -> subprocess.CompletedProcess[bytes]:
+    """One private, line-framed exchange per pending response. No tokens in argv or logs."""
+    with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
+        assert proc.stdin is not None and proc.stdout is not None
+        try:
+            proc.stdin.write(input + b"\n")
+            proc.stdin.flush()
+            while True:
+                line = proc.stdout.readline(8192)
+                if line != b"pending\n":
+                    break
+                token = refresh()
+                if not token:
+                    proc.kill()
+                    return subprocess.CompletedProcess(args, 1, b'{"kind":"po-token"}')
+                timing["po_refreshes"] = timing.get("po_refreshes", 0) + 1
+                proc.stdin.write(token.encode("ascii") + b"\n")
+                proc.stdin.flush()
+            if not line.endswith(b"\n"):
+                raise ValueError("invalid SABR response")
+            proc.stdin.close()
+            return subprocess.CompletedProcess(args, proc.wait(), line)
+        finally:
+            if proc.poll() is None:
+                proc.kill()
 
 
 def _stream_error(reply: dict, diagnostics: dict) -> str:
@@ -68,16 +99,17 @@ def download_sabr(payload: dict[str, Any], diagnostics: dict, timing: dict) -> s
     try:
         if not shutil.which("bun") or not _HELPER.is_file():
             return _failed(diagnostics, "runtime")
-        prepared = _prepare(
-            payload["id"], payload.get("cookie"), diagnostics,
-            live_seconds=seconds, proxy=payload.get("proxy"), timing=timing,
-        )
-        if not isinstance(prepared, dict):
-            return prepared
-
-        # Proxy and signed metadata stay on stdin. Bun and FFmpeg inherit the worker process group.
-        run = subprocess.run(["bun", str(_HELPER)], input=json.dumps(prepared).encode(),
-                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False)
+        with ExitStack() as stack:
+            playback = _prepare(
+                payload["id"], payload.get("cookie"), diagnostics,
+                stack=stack, live_seconds=seconds, proxy=payload.get("proxy"), timing=timing,
+            )
+            if isinstance(playback, str):
+                return playback
+            prepared, refresh = playback
+            timing["po_refreshes"] = 0
+            run = _run_bun(["bun", str(_HELPER)], input=json.dumps(prepared).encode(),
+                           refresh=refresh, timing=timing)
         reply = json.loads(run.stdout)
         if not isinstance(reply, dict):
             return _failed(diagnostics, "sabr")

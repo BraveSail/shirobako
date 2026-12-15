@@ -183,3 +183,72 @@ test('a missing MWEB token never starts media requests', async () => {
   const reply = await download({ clientName: 2, version: '2.0', formats: [av1, audio] });
   expect(reply).toMatchObject({ kind: 'po-token', sabr_requests: 0 });
 });
+
+const fixtureToken = n => Buffer.from([251, 255, n, ...Buffer.from('fixture-secret-token')]).toString('base64url');
+
+async function playStatuses(responses, renew = fixtureToken) {
+  const cwd = process.cwd();
+  const dir = mkdtempSync(join(tmpdir(), 'sabr-renew-'));
+  const sent = [];
+  const events = [];
+  let count = 0;
+  try {
+    process.chdir(dir);
+    const result = await download({
+      id: 'khwBi-fJ1Wo', formats: [av1, audio], clientName: 2, version: '2.0', poToken: fixtureToken(0),
+      config: 'AA==', url: 'https://r.googlevideo.com/videoplayback?sig=secret',
+    }, async (_, { body, method }) => {
+      const { streamerContext } = VideoPlaybackAbrRequest.decode(body);
+      events.push(method);
+      sent.push(Buffer.from(streamerContext.poToken).toString('base64url'));
+      const statuses = responses[sent.length - 1];
+      if (!statuses) throw new Error('unexpected request');
+      const bytes = statuses.flatMap(status => {
+        const payload = StreamProtectionStatus.encode({ status }).finish();
+        return [UMPPartId.STREAM_PROTECTION_STATUS, payload.length, ...payload];
+      });
+      return new Response(Uint8Array.from(bytes), { headers: { 'content-type': 'application/vnd.yt-ump' } });
+    }, undefined, async () => {
+      const n = ++count;
+      events.push('start');
+      await new Promise(resolve => setImmediate(resolve));
+      events.push('ready');
+      return renew(n);
+    });
+    const json = JSON.stringify(result);
+    expect(json).not.toContain('secret');
+    for (let i = 0; i <= count; i++) expect(json).not.toContain(fixtureToken(i));
+    return { sent, events, result };
+  } finally {
+    process.chdir(cwd);
+    rmSync(dir, { recursive: true });
+  }
+}
+
+test('pending waits for each new token before the next POST and acceptance keeps the latest token', async () => {
+  const { result, events, sent } = await playStatuses([[2], [2], [1], [3]]);
+  expect(events).toEqual(['POST', 'start', 'ready', 'POST', 'start', 'ready', 'POST', 'POST']);
+  expect(sent).toEqual([0, 1, 2, 2].map(fixtureToken));
+  expect(result).toMatchObject({ kind: 'rejected', sps_first: 2, sps_last: 3, sps_changes: 2, sabr_requests: 4 });
+});
+
+test('pending and refusal in the same response never request a new token or replay media', async () => {
+  const { result, events } = await playStatuses([[2, 3]]);
+  expect(events).toEqual(['POST']);
+  expect(result).toMatchObject({ kind: 'rejected', sps_first: 2, sps_last: 3, sps_changes: 1, sabr_requests: 1 });
+});
+
+test('only the final pending state of a response can trigger a refresh', async () => {
+  const { result, events, sent } = await playStatuses([[2, 1], [2, 2], [3]]);
+  expect(events).toEqual(['POST', 'POST', 'start', 'ready', 'POST']);
+  expect(sent).toEqual([0, 0, 1].map(fixtureToken));
+  expect(result.kind).toBe('rejected');
+});
+
+test('failed or empty refresh stops before sending a stale token and hides provider errors', async () => {
+  for (const renew of [() => { throw new Error('secret'); }, () => '', () => null]) {
+    const { result, events } = await playStatuses([[2]], renew);
+    expect(events).toEqual(['POST', 'start', 'ready']);
+    expect(result).toMatchObject({ kind: 'po-token', sabr_requests: 1, sps_last: 2 });
+  }
+});

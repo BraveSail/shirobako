@@ -2,6 +2,7 @@
 import base64
 import io
 import json
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import Mock
 from urllib.parse import urlsplit
@@ -93,10 +94,17 @@ def playback(monkeypatch):
             html += f"\nvar ytInitialData = {json.dumps(initial)};"
         bodies.setdefault("/watch", html)
         bodies.setdefault("/", config("MWEB", logged_in, video_binding))
-        return sabr._prepare(VIDEO, LOGIN if logged_in else None, diagnostics, live_seconds=0, timing=timing)
+        result = sabr._prepare(VIDEO, LOGIN if logged_in else None, diagnostics,
+                               live_seconds=0, timing=timing, stack=stack)
+        if isinstance(result, str):
+            return result
+        prepared, session.refresh = result
+        return prepared
 
-    return SimpleNamespace(prepare=prepare, calls=calls, jars=jars, cookies=cookies, requests=requests,
-                           bodies=bodies, watch=watch, diagnostics=diagnostics, timing=timing)
+    with ExitStack() as stack:
+        session = SimpleNamespace(prepare=prepare, calls=calls, jars=jars, cookies=cookies, requests=requests,
+                                  bodies=bodies, watch=watch, diagnostics=diagnostics, timing=timing)
+        yield session
 
 
 @pytest.mark.parametrize(("logged_in", "video_binding", "binding"), [
@@ -126,6 +134,48 @@ def test_single_yt_dlp_session_through_gvs(playback, logged_in, video_binding, b
     assert list(result["formats"]) == [{"itag": 399}, {"itag": 140}]
     assert not any(value in json.dumps(result) for value in ("cookie-secret", "rotated-secret", SYNC, VISITOR))
     assert not playback.diagnostics and playback.timing["po_ms"] >= 0 and playback.timing["ad_wait_ms"] == 0
+
+
+@pytest.mark.parametrize(("logged_in", "video_binding", "binding"), [
+    (True, True, VIDEO), (False, True, VIDEO), (True, False, SYNC), (False, False, VISITOR),
+])
+def test_pending_refresh_reuses_mweb_session_and_binding(playback, logged_in, video_binding, binding):
+    prepared = playback.prepare(logged_in=logged_in, video_binding=video_binding)
+    assert prepared["poToken"] == TOKEN
+    first = json.loads(playback.requests["/get_pot"].data)
+    assert first["bypass_cache"] is False and first["content_binding"] == binding
+    for index in (1, 2):
+        fresh = base64.urlsafe_b64encode(f"new-secret-token-{index}".encode()).decode()
+        playback.bodies["/get_pot"] = {"poToken": fresh}
+        assert playback.refresh() == fresh
+        assert playback.calls == ROUTES + ["/get_pot"] * index
+        assert all(jar is playback.jars[0] for jar in playback.jars)
+        request = playback.requests["/get_pot"]
+        assert json.loads(request.data) == {**first, "bypass_cache": True}
+        assert request.proxies == {"all": None} and not playback.cookies["/get_pot"]
+        assert "Cookie" not in request.headers and "Authorization" not in request.headers
+        assert not playback.diagnostics
+        assert fresh not in json.dumps(playback.timing)
+
+
+@pytest.mark.parametrize("failure", ["TimeoutError", "HTTP 403"])
+def test_failed_refresh_is_terminal_and_redacted(playback, failure, capsys):
+    assert playback.prepare()["poToken"] == TOKEN
+    response = Response(io.BytesIO(b"secret"), "http://127.0.0.1:4416/get_pot?key=secret", {}, status=403)
+    playback.bodies["/get_pot"] = HTTPError(response) if failure == "HTTP 403" else TimeoutError("secret")
+    assert playback.refresh() is None
+    assert playback.calls == [*ROUTES, "/get_pot"]
+    detail = error_detail(playback.diagnostics)
+    assert f"POST /get_pot [BGUTIL]  {failure}" in detail
+    report = json.dumps((playback.diagnostics, playback.timing, detail, capsys.readouterr()))
+    assert not any(secret in report for secret in ("secret", SYNC, VISITOR, TOKEN))
+
+
+def test_missing_refresh_token_never_falls_back_to_the_cached_token(playback):
+    assert playback.prepare()["poToken"] == TOKEN
+    playback.bodies["/get_pot"] = {"poToken": ""}
+    assert playback.refresh() is None
+    assert playback.calls == [*ROUTES, "/get_pot"]
 
 
 def test_missing_initial_data_fetched_in_same_session(playback):
@@ -206,3 +256,39 @@ def test_player_js_uses_the_same_session_and_only_the_selected_url(monkeypatch, 
         assert result["url"] == ABR + "&n=resolved&key=keep%2Bme"
     else:
         assert result == "unavailable" and playback.diagnostics["reason"] == "prepare"
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_pending_round_trip_over_private_pipes(playback, monkeypatch, tmp_path, fail):
+    monkeypatch.chdir(tmp_path)
+
+    def encoded(value):
+        return base64.urlsafe_b64encode(value.encode()).decode()
+
+    playback.bodies["/get_pot"] = {"poToken": encoded("initial-fixture")}
+    data = playback.prepare()
+    data.update(url="https://fixture.googlevideo.com/videoplayback?sig=secret", formats=[
+        {"itag": 399, "mimeType": 'video/mp4; codecs="av01"', "qualityLabel": "1080p", "height": 1080},
+        {"itag": 140, "mimeType": 'audio/mp4; codecs="mp4a"', "audioQuality": "AUDIO_QUALITY_MEDIUM"},
+    ])
+    responses = iter(["replacement-one", "replacement-two"])
+
+    def refresh():
+        playback.bodies["/get_pot"] = TimeoutError("secret") if fail else {"poToken": encoded(next(responses))}
+        return playback.refresh()
+
+    run = sabr._run_bun(
+        ["bun", "--preload", str(sabr._HELPER.parent / "fixtures/pending.mjs"), str(sabr._HELPER)],
+        input=json.dumps(data).encode(), refresh=refresh, timing=playback.timing,
+    )
+    assert run.returncode != 0
+    reply = json.loads(run.stdout)
+    assert b"secret" not in run.stdout and b"replacement" not in run.stdout
+    if fail:
+        assert reply["kind"] == "po-token"
+        assert playback.calls == [*ROUTES, "/get_pot"]
+        assert playback.diagnostics["requests"][0][:3] == ["POST", "/get_pot", "BGUTIL"]
+    else:
+        assert reply["kind"] == "rejected" and reply["sabr_requests"] == 4
+        assert playback.calls == [*ROUTES, "/get_pot", "/get_pot"]
+        assert playback.timing["po_refreshes"] == 2

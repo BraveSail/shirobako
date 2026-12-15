@@ -2,10 +2,13 @@
 // fMP4 fragments through the real SabrStream and the production file writers.
 import { FormatInitializationMetadata, MediaHeader, UMPPartId } from 'googlevideo/protos';
 import { CompositeBuffer, UmpWriter } from 'googlevideo/ump';
+import { createInterface } from 'node:readline';
 import { readFileSync } from 'node:fs';
 import { download } from '../sabr.mjs';
 
-const input = await Bun.stdin.json();
+const reader = createInterface({ input: process.stdin });
+const input = JSON.parse((await reader[Symbol.asyncIterator]().next()).value);
+reader.close();
 const buffer = new CompositeBuffer();
 const writer = new UmpWriter(buffer);
 for (const { itag, mimeType, startMs } of input.formats) {
