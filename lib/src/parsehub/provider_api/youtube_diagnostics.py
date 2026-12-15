@@ -57,6 +57,7 @@ def error_detail(data: Any) -> str:
             method, route, client, phase, error, ms = event
             if ((method, route, client) not in (("GET", "/watch", "WEB"), ("POST", "/videoplayback", "SABR"),
                                                      ("GET", "/", "MWEB"), ("GET", "/s/player", "MWEB"),
+                                                     ("POST", "/youtubei/v1/next", "WEB"),
                                                      ("POST", "/youtubei/v1/player", "MWEB"),
                                                      ("GET", "/ping", "BGUTIL"), ("POST", "/get_pot", "BGUTIL"))
                     or phase not in ("open", "read") or type(ms) is not int or not 0 <= ms <= 1_000_000):

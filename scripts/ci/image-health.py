@@ -29,7 +29,8 @@ subprocess.run(["ffmpeg", "-version"], check=True, stdout=subprocess.DEVNULL)
 subprocess.run(["bun", "--version"], check=True)
 
 # Exercise the worker's explicit provider import without contacting the host service.
-if version("yt-dlp") != "2026.12.12" or version("bgutil-ytdlp-pot-provider") != "2.0.2":
+if (version("yt-dlp") != "2026.12.12" or version("yt-dlp-ejs") != "0.9.0"
+        or version("bgutil-ytdlp-pot-provider") != "2.0.2"):
     sys.exit("Unexpected YouTube player or PO Token provider version")
-if not callable(youtube_pot.YoutubeIE._extract_player_responses) or not callable(youtube_pot.YoutubeIE.fetch_po_token):
+if not callable(youtube_pot.YoutubeIE._initial_extract) or not callable(youtube_pot.YoutubeIE.fetch_po_token):
     sys.exit("Missing yt-dlp player or PO Token API")

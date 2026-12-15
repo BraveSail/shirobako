@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+
 from parsehub.errors import DownloadRefused
 from parsehub.provider_api import youtube_native as native
 from parsehub.provider_api import youtube_native_worker as worker
@@ -62,7 +63,7 @@ def test_sabr_failure_reaches_log_and_notice_once(monkeypatch, tmp_path, logs, r
     run_in_process(monkeypatch)
     monkeypatch.setattr(sabr, "_HELPER", Mock(is_file=Mock(return_value=True)))
     monkeypatch.setattr(sabr.shutil, "which", lambda name: name)
-    prepare = AsyncMock(return_value={"url": "https://cdn.invalid?sig=secret"})
+    prepare = Mock(return_value={"url": "https://cdn.invalid?sig=secret"})
     monkeypatch.setattr(sabr, "_prepare", prepare)
     result = SimpleNamespace(returncode=1, stdout=json.dumps(reply | {"ms": 1230, "raw": "secret"}))
     command = Mock(return_value=result)
@@ -77,10 +78,12 @@ def test_sabr_failure_reaches_log_and_notice_once(monkeypatch, tmp_path, logs, r
 
 @pytest.mark.parametrize("error", ["ConnectTimeout", "ReadTimeout"])
 def test_watch_timeout_names_the_request_without_raw_text(monkeypatch, error):
-    exc = type(error, (sabr.video.http.HTTPError,), {})("secret")
-    monkeypatch.setattr(sabr.video, "_fetch_watch_page", AsyncMock(side_effect=exc))
+    from yt_dlp import YoutubeDL
+
+    exc = type(error, (Exception,), {})("secret")
+    monkeypatch.setattr(YoutubeDL, "urlopen", Mock(side_effect=exc))
     diagnostics = {}
-    assert asyncio.run(sabr._prepare(VIDEO, None, diagnostics)) == "unavailable"
+    assert sabr._prepare(VIDEO, None, diagnostics) == "unavailable"
     text = native.error_detail(diagnostics)
     assert "GET /watch [WEB]" in text and error in text and "secret" not in text
     assert ("读取响应体" in text) == (error == "ReadTimeout")

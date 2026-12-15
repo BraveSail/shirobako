@@ -1,7 +1,5 @@
 """Resolve a fresh watch-page SABR source inside the cancellable worker."""
-import asyncio
 import json
-import re
 import shutil
 import subprocess
 from http.cookies import CookieError, SimpleCookie
@@ -10,11 +8,7 @@ from time import monotonic_ns
 from typing import Any
 from urllib.parse import urlsplit
 
-from . import youtube_video as video
-from .youtube_diagnostics import request_error
-
 _HELPER = Path(__file__).resolve().parents[4] / "tools/yt-sabr/sabr.mjs"
-_VERSION = re.compile(r'"INNERTUBE_CLIENT_VERSION"\s*:\s*"([\d.]{1,48})"')
 
 
 def _failed(diagnostics: dict, reason: str) -> str:
@@ -22,45 +16,10 @@ def _failed(diagnostics: dict, reason: str) -> str:
     return "unavailable"
 
 
-def _check_player(data: dict, video_id: str, live_seconds: int, diagnostics: dict) -> str | None:
-    state = (data.get("playabilityStatus") or {}).get("status")
-    if live_seconds and state == "LIVE_STREAM_OFFLINE":
-        return "not-live"
-    if state != "OK":
-        return _failed(diagnostics, "login" if state == "LOGIN_REQUIRED" else "refused")
-    details = data.get("videoDetails") or {}
-    if details.get("videoId") != video_id:
-        return _failed(diagnostics, "mismatch")
-    if details.get("isUpcoming") or video._is_live(data) != bool(live_seconds):
-        return "not-live" if live_seconds else _failed(diagnostics, "mismatch")
-    streaming = data.get("streamingData") or {}
-    if streaming.get("licenseInfos") or any(f.get("drmFamilies") for f in streaming.get("adaptiveFormats") or []):
-        return _failed(diagnostics, "drm")
-    if not video.extract_sabr_source(data):
-        return _failed(diagnostics, "no-source")
-    if not live_seconds and video.parse_player_response(data, video_id=video_id).duration <= 0:
-        return _failed(diagnostics, "mismatch")
-    return None
-
-
-def _resolve_player(video_id: str, html: str, cookies: dict[str, str], proxy: str | None,
-                    diagnostics: dict, timing: dict) -> tuple[dict, str, str, str] | None:
-    # Keep yt-dlp and provider imports out of the bot and metadata paths.
-    start = monotonic_ns()
-    try:
-        from .youtube_pot import get_sabr_player
-
-        return get_sabr_player(video_id, html, cookies, proxy, diagnostics, timing)
-    except Exception:
-        # Raw extractor errors may contain the challenge, credentials or token.
-        return None
-    finally:
-        timing["player_ms"] = (monotonic_ns() - start) / 1_000_000
-
-
-async def _prepare(video_id: str, cookie: str | None, diagnostics: dict, *,
-                   live_seconds: int = 0, proxy: str | None = None, timing: dict | None = None) -> dict | str:
-    start = monotonic_ns()
+def _prepare(video_id: str, cookie: str | None, diagnostics: dict, *,
+             live_seconds: int = 0, proxy: str | None = None, timing: dict | None = None) -> dict | str:
+    if timing is None:
+        timing = {}
     try:
         if proxy:
             address = urlsplit(proxy)
@@ -70,40 +29,22 @@ async def _prepare(video_id: str, cookie: str | None, diagnostics: dict, *,
         if cookie and not jar:
             return _failed(diagnostics, "invalid")
         cookies = {k: m.value for k, m in jar.items()}
-        data, html = await video._fetch_watch_page(video_id, proxy=proxy, cookie=cookies or None, timeout=8)
     except CookieError:
         return _failed(diagnostics, "invalid")
-    except (video.http.HTTPError, video.YoutubeVideoError) as exc:
-        code = re.fullmatch(r"watch 页返回 HTTP (\d{3})", str(exc))
-        error = int(code[1]) if code else request_error(exc)
-        phase = "read" if error in ("ReadTimeout", "ReadTimeoutError", "IncompleteRead") else "open"
-        diagnostics["requests"] = [["GET", "/watch", "WEB", phase, error,
-                                    (monotonic_ns() - start) // 1_000_000]]
-        return _failed(diagnostics, "watch")
+    except ValueError:
+        return _failed(diagnostics, "proxy")
 
-    if failure := _check_player(data, video_id, live_seconds, diagnostics):
-        return failure
-    if not _VERSION.search(html):
-        return _failed(diagnostics, "no-client")
+    # The dedicated download worker owns the blocking yt-dlp session.
+    start = monotonic_ns()
+    try:
+        from .youtube_pot import prepare_playback
 
-    result = await asyncio.to_thread(_resolve_player, video_id, html, cookies, proxy, diagnostics,
-                                     timing if timing is not None else {})
-    if result is None:
-        events = diagnostics.get("requests") or []
-        return _failed(diagnostics, "po-token" if events and events[-1][2] == "BGUTIL" else "player")
-    player, token, version, ua = result
-    if failure := _check_player(player, video_id, live_seconds, diagnostics):
-        return failure
-    if not token:
-        return _failed(diagnostics, "po-token")
-    info = video.parse_player_response(player, video_id=video_id)
-    await video._prepare_stream_urls(info, player, html=html, proxy=proxy)
-    source = info.sabr
-    if not source or source.needs_nsig:
-        return _failed(diagnostics, "prepare")
-    return {"id": video_id, "poToken": token, "url": source.abr_url, "config": source.ustreamer_config,
-            "formats": source.adaptive_formats, "liveSeconds": live_seconds, "proxy": proxy,
-            "clientName": 2, "version": version, "ua": ua}
+        return prepare_playback(video_id, cookies, proxy, live_seconds, diagnostics, timing)
+    except Exception:
+        # Never forward raw extractor errors or authentication material.
+        return _failed(diagnostics, "player")
+    finally:
+        timing["player_ms"] = max(0, (monotonic_ns() - start) / 1_000_000 - timing.get("watch_ms", 0))
 
 
 def _stream_error(reply: dict, diagnostics: dict) -> str:
@@ -127,8 +68,10 @@ def download_sabr(payload: dict[str, Any], diagnostics: dict, timing: dict) -> s
     try:
         if not shutil.which("bun") or not _HELPER.is_file():
             return _failed(diagnostics, "runtime")
-        prepared = asyncio.run(_prepare(payload["id"], payload.get("cookie"), diagnostics,
-                                       live_seconds=seconds, proxy=payload.get("proxy"), timing=timing))
+        prepared = _prepare(
+            payload["id"], payload.get("cookie"), diagnostics,
+            live_seconds=seconds, proxy=payload.get("proxy"), timing=timing,
+        )
         if not isinstance(prepared, dict):
             return prepared
 
@@ -171,7 +114,7 @@ def download_sabr(payload: dict[str, Any], diagnostics: dict, timing: dict) -> s
         timing["sabr_video_itag"] = reply.get("video")
         timing["sabr_audio_itag"] = reply.get("audio")
         return "ok"
-    except (OSError, ValueError, video.YoutubeVideoError, video.http.HTTPError):
+    except (OSError, ValueError):
         return _failed(diagnostics, "sabr")
     finally:
         timing["sabr_ms"] = (monotonic_ns() - start) / 1_000_000

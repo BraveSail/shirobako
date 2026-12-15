@@ -1,11 +1,17 @@
 """Exercise SABR-only dispatch with a fresh watch page and isolated subprocesses."""
+import io
 import json
 from copy import deepcopy
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import Mock
+from urllib.parse import urlsplit
 
 import pytest
+from yt_dlp import YoutubeDL
+from yt_dlp.extractor.youtube.pot._registry import _pot_memory_cache
+from yt_dlp.networking import Response
 
+from parsehub.provider_api import youtube_pot as pot
 from parsehub.provider_api import youtube_sabr as sabr
 from parsehub.provider_api.youtube_diagnostics import error_detail
 
@@ -30,17 +36,48 @@ def session(monkeypatch, tmp_path):
     }
     helper = tmp_path / "sabr.mjs"
     helper.touch()
-    watch = AsyncMock(return_value=(page, '"INNERTUBE_CLIENT_VERSION":"2.20261210.10.00"'))
-    player = Mock(return_value=(page, "fixture-token-secret", "2.20261210.10.00", "fixture-ua"))
-    monkeypatch.setattr(sabr, "_resolve_player", player)
-    prepare = AsyncMock(wraps=sabr.video._prepare_stream_urls)
+    monkeypatch.setitem(_pot_memory_cache.value, "cache", None)
+    watch = Mock(return_value=page)
+    player = Mock(return_value=page)
+    credentials = SimpleNamespace(token="fixture-token-secret", version="2.20261210.10.00", ua="fixture-ua")
+    prepare = Mock(wraps=pot._resolve_abr)
+
+    def respond(self, req):
+        path = urlsplit(req.url).path or "/"
+        if path in ("/watch", "/"):
+            client = "WEB" if path == "/watch" else "MWEB"
+            cfg = {
+                "INNERTUBE_CONTEXT": {"client": {"clientName": client, "clientVersion": credentials.version,
+                                                 "userAgent": credentials.ua, "visitorData": "fixture"}},
+                "PLAYER_JS_URL": "https://www.youtube.com/s/player/abcdef12/player_ias.vflset/en_US/base.js",
+                "STS": 12345,
+            }
+            data = f"ytcfg.set({json.dumps(cfg)});"
+            if path == "/watch":
+                body = watch(self.cookiejar.get_cookie_header(req.url), self.params["proxy"])
+                data += f"\nvar ytInitialPlayerResponse = {json.dumps(body)};"
+                data += '\nvar ytInitialData = {"contents":{"fixture":true}};'
+        elif path == "/youtubei/v1/player":
+            body = player(json.loads(req.data)["videoId"], self.params["proxy"])
+            if body is None:
+                raise TimeoutError("fixture-secret")
+            data = json.dumps(body)
+        elif path == "/ping":
+            data = '{"version":"2.0.2"}'
+        elif path == "/get_pot":
+            data = json.dumps({"poToken": credentials.token})
+        else:
+            raise AssertionError("unexpected request")
+        return Response(io.BytesIO(data.encode()), req.url, {}, status=200)
+
     run = Mock(side_effect=AssertionError("unexpected subprocess or fallback"))
     monkeypatch.setattr(sabr, "_HELPER", helper)
-    monkeypatch.setattr(sabr.shutil, "which", lambda _: "bun")
-    monkeypatch.setattr(sabr.video, "_fetch_watch_page", watch)
-    monkeypatch.setattr(sabr.video, "_prepare_stream_urls", prepare)
-    monkeypatch.setattr(sabr.subprocess, "run", run)
-    return SimpleNamespace(page=page, watch=watch, player=player, prepare=prepare, run=run, helper=helper)
+    monkeypatch.setattr(sabr, "shutil", SimpleNamespace(which=lambda _: "bun"))
+    monkeypatch.setattr(YoutubeDL, "urlopen", respond)
+    monkeypatch.setattr(pot, "_resolve_abr", prepare)
+    monkeypatch.setattr(sabr, "subprocess", SimpleNamespace(run=run, PIPE=-1, DEVNULL=-3))
+    return SimpleNamespace(page=page, watch=watch, player=player, prepare=prepare, run=run, helper=helper,
+                           credentials=credentials)
 
 
 def execute(session, seconds=0, proxy=PROXY):
@@ -76,11 +113,11 @@ def test_fresh_session_and_proxy_follow_the_entire_download(session, mode, proxy
     session.run.side_effect = [reply(overlapMs=16000, audioOffsetMs=976), SimpleNamespace(returncode=0)]
     status, diagnostics, timing = execute(session, seconds, proxy)
     assert status == "ok" and not diagnostics
-    session.watch.assert_awaited_once_with(VIDEO, proxy=proxy, cookie={"SID": "cookie-secret"}, timeout=8)
-    session.player.assert_called_once()
-    assert session.player.call_args.args[:4] == (VIDEO, session.watch.return_value[1], {"SID": "cookie-secret"}, proxy)
-    session.prepare.assert_awaited_once()
-    assert session.prepare.await_args.kwargs["proxy"] == proxy
+    session.watch.assert_called_once()
+    assert "SID=cookie-secret" in session.watch.call_args.args[0]
+    assert session.watch.call_args.args[1] == (proxy or "")
+    session.player.assert_called_once_with(VIDEO, proxy or "")
+    session.prepare.assert_called_once()
     bun, mux = session.run.call_args_list
     assert bun.args[0] == ["bun", str(session.helper)]
     data = json.loads(bun.kwargs["input"])
@@ -123,7 +160,7 @@ def test_live_clip_never_turns_into_a_replay(session, change):
     if change == "offline":
         session.page["playabilityStatus"]["status"] = "LIVE_STREAM_OFFLINE"
     assert execute(session, 15)[0] == "not-live"
-    session.prepare.assert_not_awaited()
+    session.prepare.assert_not_called()
     session.run.assert_not_called()
 
 
@@ -149,9 +186,9 @@ def test_unusable_sources_are_terminal_even_with_direct_urls(session, change, re
     elif change == "zero":
         page["videoDetails"]["lengthSeconds"] = "0"
     elif change == "no-client":
-        session.watch.return_value = (page, "")
+        session.credentials.version = "invalid"
     elif change == "unresolved":
-        session.prepare.return_value = None
+        session.prepare.side_effect = pot._StopPlayback("prepare")
     status, diagnostics, _ = execute(session)
     assert status == "unavailable" and diagnostics["reason"] == reason
     assert error_detail(diagnostics)
@@ -169,7 +206,7 @@ def test_missing_sabr_data_never_uses_direct_formats_or_hls(session, seconds, mi
         del session.page["streamingData"][missing]
     status, diagnostics, _ = execute(session, seconds)
     assert status == "unavailable" and diagnostics["reason"] == "no-source"
-    session.prepare.assert_not_awaited()
+    session.prepare.assert_not_called()
     session.run.assert_not_called()
 
 
@@ -184,7 +221,7 @@ def test_unsupported_environment_never_connects_directly(monkeypatch, session, m
         proxy = "socks5://user:secret@proxy.invalid:1080"
     status, diagnostics, _ = execute(session, 15, proxy)
     assert status == "unavailable" and diagnostics["reason"] == ("proxy" if missing == "proxy" else "runtime")
-    session.watch.assert_not_awaited()
+    session.watch.assert_not_called()
     session.run.assert_not_called()
 
 
@@ -221,7 +258,7 @@ def test_media_failure_never_starts_a_second_backend(session, seconds, kind, det
     status, diagnostics, _ = execute(session, seconds)
     assert status == "unavailable" and detail in error_detail(diagnostics)
     assert session.run.call_count == (2 if kind == "mux" else 1)
-    session.watch.assert_awaited_once()
+    session.watch.assert_called_once()
 
 
 @pytest.mark.parametrize(("change", "reason"), [
@@ -240,19 +277,22 @@ def test_mweb_response_is_checked_independently(session, change, reason):
         player["streamingData"]["licenseInfos"] = [{}]
     elif change == "no-source":
         del player["streamingData"]["serverAbrStreamingUrl"]
-    token = "" if change == "no-token" else "secret"
-    session.player.return_value = None if change == "no-player" else (player, token, "2.0", "fixture-ua")
+    if change == "no-token":
+        session.credentials.token = ""
+    session.player.return_value = None if change == "no-player" else player
     status, diagnostics, _ = execute(session)
     assert status == "unavailable" and diagnostics["reason"] == reason
     session.player.assert_called_once()
-    session.prepare.assert_not_awaited()
+    session.prepare.assert_not_called()
     session.run.assert_not_called()
 
 
 def test_mweb_token_is_never_paired_with_web_stream(session):
     player = deepcopy(session.page)
     player["streamingData"]["serverAbrStreamingUrl"] = SOURCE + "&client=mweb"
-    session.player.return_value = (player, "fixture-token-secret", "2.0", "mweb-ua")
+    session.player.return_value = player
+    session.credentials.version = "2.0"
+    session.credentials.ua = "mweb-ua"
     session.run.side_effect = [reply("rejected", sps_first=2, sps_last=3, sps_changes=1, sps_at_ms=60769,
                                      media_ms=60769, sabr_requests=5, token="secret")]
     status, diagnostics, timing = execute(session)

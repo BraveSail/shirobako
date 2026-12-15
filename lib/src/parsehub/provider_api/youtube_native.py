@@ -114,7 +114,7 @@ async def _worker(folder: Path, timeout: int, **request: Any) -> dict[str, Any]:
         fields = []
         if isinstance(timing, dict):
             for key in ("worker_start_ms", "worker_total_ms", "sabr_ms", "sabr_video_itag",
-                        "sabr_audio_itag", "live_seconds", "overlap_ms", "player_ms", "po_ms", "ad_wait_ms",
+                        "sabr_audio_itag", "live_seconds", "overlap_ms", "watch_ms", "player_ms", "po_ms", "ad_wait_ms",
                         "sps_first", "sps_last", "sps_changes", "sps_at_ms", "media_ms", "sabr_requests"):
                 value = timing.get(key)
                 limit = 86_400_000 if key in ("media_ms", "sps_at_ms") else 1_000_000

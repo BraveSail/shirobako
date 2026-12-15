@@ -2,7 +2,7 @@
 import json
 import subprocess
 from pathlib import Path
-from unittest.mock import AsyncMock
+from unittest.mock import Mock
 
 import pytest
 
@@ -49,7 +49,7 @@ def test_live_sync(tmp_path, monkeypatch, offset_ms, rebased):
              "startMs": 10000 + offset_ms},
         ],
     }
-    monkeypatch.setattr(youtube_sabr, "_prepare", AsyncMock(return_value=prepared))
+    monkeypatch.setattr(youtube_sabr, "_prepare", Mock(return_value=prepared))
     monkeypatch.setattr(youtube_sabr, "_HELPER", youtube_sabr._HELPER.parent / "fixtures/live.mjs")
     timing, diagnostics = {}, {}
     status = youtube_sabr.download_sabr({"id": prepared["id"], "live_seconds": 15}, diagnostics, timing)
