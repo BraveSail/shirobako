@@ -1,7 +1,8 @@
 import asyncio
 import shutil
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from copy import copy
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from time import monotonic_ns
 from types import TracebackType
@@ -10,6 +11,7 @@ from typing import Any, Protocol
 from easy_ai18n import PreLocaleSelector
 from parsehub import DownloadResult
 from parsehub.errors import DownloadRefused
+from parsehub.parsers.parser.youtube import YtbVideoParseResult
 from parsehub.types import AniRef, AnyParseResult, PostType, ProgressUnit
 
 from core import bs, pl_cfg
@@ -123,6 +125,7 @@ class ParsePipeline:
         gif_only_skip_download_count_threshold: int = 0,
         richtext_skip_download: bool = True,
         save_metadata: bool = False,
+        video_cover: bool = True,
         prepare_display: Callable[[AnyParseResult], Awaitable[AnyParseResult]] | None = None,
         t: PreLocaleSelector,
     ):
@@ -141,6 +144,7 @@ class ParsePipeline:
         self._gif_only_skip_download_count_threshold = gif_only_skip_download_count_threshold
         self._richtext_skip_download = richtext_skip_download
         self._save_metadata = save_metadata
+        self._video_cover = video_cover
         self._prepare_display = prepare_display
         self._t = t
         self._result: PipelineResult | None = None
@@ -276,10 +280,16 @@ class ParsePipeline:
             )
         progress_cb = PipelineProgressCallback(self._reporter, _t=self._t)
 
+        # File-only delivery and disabled covers must not change a reusable preview.
+        download_source = parse_result
+        if not self._video_cover and isinstance(parse_result, YtbVideoParseResult):
+            download_source = copy(parse_result)
+            download_source.info = replace(parse_result.info, needs_shorts_cover=False)
+
         async def fn() -> DownloadResult:
             proxy = pl_cfg.roll_downloader_proxy(p.id)
             logger.debug(f"使用配置: proxy={proxy}")
-            return await parse_result.download(
+            return await download_source.download(
                 bs.download_dir, callback=progress_cb, callback_args=(), proxy=proxy, save_metadata=self._save_metadata
             )
 

@@ -418,6 +418,7 @@ async def inline_result_download(cli: Client, chosen_result: ChosenInlineResult)
         reporter,
         parse_result=cached_result,
         singleflight=False,
+        video_cover=config.video_cover,
         prepare_display=prepare_display,
         t=_t,
     ) as pipeline:

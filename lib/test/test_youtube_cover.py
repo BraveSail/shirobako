@@ -1,12 +1,18 @@
 """YouTube vertical previews use the actual player dimensions, not just the share route."""
 import asyncio
+import copy
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from parsehub.parsers.parser import youtube
 from parsehub.parsers.parser.youtube import YtbParse
 from parsehub.provider_api import youtube_cover, youtube_video
+from parsehub.types import VideoFile
+from parsehub.types.serialize import can_rebuild_from_cache
 from parsehub.utils.helpers import SecretCookie
 
 VIDEO = "lj4HIL4Klc4"
@@ -46,12 +52,18 @@ def fixture(monkeypatch):
     get = AsyncMock(return_value=response)
     client.return_value.__aenter__.return_value.get = get
     monkeypatch.setattr(youtube_cover.http, "AsyncClient", client)
-    return SimpleNamespace(data=data, watch=watch, client=client, get=get, response=response)
+    download = AsyncMock(return_value=VideoFile(path=Path("fixture.mp4"), width=1080, height=1920, duration=130))
+    monkeypatch.setattr(youtube, "download_standard_video", download)
+    return SimpleNamespace(data=data, watch=watch, client=client, get=get, response=response, download=download)
 
 
-def parse(url=WATCH):
+def parse(url=WATCH, *, resolve=True):
     parser = YtbParse(proxy=PROXY, cookie=SecretCookie("LOGIN_INFO=private"))
-    return asyncio.run(parser.parse(url))
+    result = asyncio.run(parser.parse(url))
+    if resolve:
+        with TemporaryDirectory() as directory:
+            asyncio.run(result.download(directory))
+    return result
 
 
 @pytest.mark.parametrize("link", [WATCH, SHORTS, f"https://youtu.be/{VIDEO}",
@@ -142,3 +154,114 @@ def test_live_keeps_the_original_player_image(fixture, folder):
     result = parse()
     assert result.media.thumb_url == result.thumbnail_url == url
     fixture.client.assert_not_called()
+
+
+def test_unselected_inline_preview_never_launches_cover(fixture):
+    result = parse(resolve=False)
+    assert result.info.needs_shorts_cover
+    assert result.info.thumbnail == result.thumbnail_url == result.media.thumb_url == PLAYER
+    fixture.get.assert_not_awaited()
+    fixture.download.assert_not_awaited()
+    assert not can_rebuild_from_cache(result)
+    assert all(secret not in str(result.to_dict()) for secret in [PROXY, "LOGIN_INFO", "needs_shorts_cover"])
+
+
+def test_slow_cover_and_sabr_overlap_and_display_shares_final_image(fixture, tmp_path):
+    async def run():
+        result = await YtbParse(proxy=PROXY).parse(WATCH)
+        displayed = copy.copy(result)
+        entered, media_started = asyncio.Event(), asyncio.Event()
+
+        async def cover(*args, **kwargs):
+            entered.set()
+            await media_started.wait()
+            return fixture.response
+
+        async def download(*args, **kwargs):
+            assert kwargs["proxy"] == "http://download.invalid:8888"
+            media_started.set()
+            await entered.wait()
+            return VideoFile(path=tmp_path / "video.mp4", width=1080, height=1920, duration=130)
+
+        fixture.get.side_effect = cover
+        fixture.download.side_effect = download
+        fixture.get.assert_not_awaited()
+        await asyncio.wait_for(result.download(tmp_path, proxy="http://download.invalid:8888"), 1)
+        assert result.info.thumbnail == displayed.thumbnail_url == displayed.media.thumb_url == PORTRAIT
+        assert displayed.info.fallback_thumbnail == PLAYER and not result.info.needs_shorts_cover
+        fixture.client.assert_called_once_with(proxy=PROXY, timeout=3, follow_redirects=False)
+        # A second download of this result must not resolve the same cover again.
+        await result.download(tmp_path, proxy="http://download.invalid:8888")
+        fixture.get.assert_awaited_once()
+
+    asyncio.run(run())
+
+
+def test_total_cover_timeout_preserves_download(fixture, tmp_path, monkeypatch):
+    monkeypatch.setattr(youtube_video, "_SHORTS_COVER_TIMEOUT", 0.02)
+
+    async def run():
+        stopped = asyncio.Event()
+
+        async def hanging(*args, **kwargs):
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        fixture.get.side_effect = hanging
+        result = await YtbParse().parse(WATCH)
+        await asyncio.wait_for(result.download(tmp_path), 1)
+        assert stopped.is_set() and result.media.thumb_url == PLAYER
+        assert not result.info.fallback_thumbnail
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("mode", ["download-fails", "cancel-download", "cancel-cover-join"])
+def test_cover_task_is_reaped_on_failure_or_cancel(fixture, tmp_path, mode):
+    async def run():
+        started, stopped, downloaded = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        result = await YtbParse().parse(WATCH)
+        existing = tmp_path / result.name
+        existing.mkdir()
+        keep = existing / "keep.txt"
+        keep.touch()
+
+        async def cover(*args, **kwargs):
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            finally:
+                stopped.set()
+
+        async def media(*args, **kwargs):
+            await started.wait()
+            if mode == "download-fails":
+                raise RuntimeError("fixture download failed")
+            if mode == "cancel-download":
+                await asyncio.Event().wait()
+            folder = kwargs["output_dir"]
+            (folder / "video.mp4").touch()
+            downloaded.set()
+            return VideoFile(path=folder / "video.mp4", width=1080, height=1920, duration=130)
+
+        fixture.get.side_effect = cover
+        fixture.download.side_effect = media
+        task = asyncio.create_task(result.download(tmp_path))
+        await asyncio.wait_for(started.wait(), 1)
+        if mode == "download-fails":
+            with pytest.raises(RuntimeError, match="fixture download failed"):
+                await asyncio.wait_for(task, 1)
+        else:
+            if mode == "cancel-cover-join":
+                await asyncio.wait_for(downloaded.wait(), 1)
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(task, 1)
+        assert keep.exists() and list(tmp_path.iterdir()) == [existing]
+        assert stopped.is_set()
+        assert result.media.thumb_url == PLAYER and result.info.needs_shorts_cover
+        fixture.get.assert_awaited_once()
+
+    asyncio.run(run())

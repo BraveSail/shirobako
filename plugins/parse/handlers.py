@@ -301,6 +301,7 @@ async def handle_parse(req: ParseRequest) -> bool:
         skip_media_processing=options.skip_media_processing,
         gif_only_skip_download_count_threshold=options.gif_only_skip_download_count_threshold,
         save_metadata=options.save_metadata,
+        video_cover=req.mode == ParseMode.PREVIEW and req.config.video_cover,
         prepare_display=prepare_display,
         t=req.t_,
     ) as pipeline:

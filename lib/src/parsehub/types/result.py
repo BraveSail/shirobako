@@ -1,3 +1,4 @@
+import asyncio
 import json
 import shutil
 import time
@@ -455,16 +456,19 @@ class ParseResult(ABC):  # noqa: B024
         save_dir = Path(path) if path else GlobalConfig.default_save_dir
         output_dir = save_dir.joinpath(self.name)
         counter = 2
-        while output_dir.exists():
-            output_dir = save_dir.joinpath(f"{self.name}_{counter}")
-            counter += 1
-        output_dir.mkdir(parents=True, exist_ok=True)
-
-        if save_metadata:
-            async with aiofiles.open(output_dir.joinpath("metadata.json"), "w", encoding="utf-8") as f:
-                await f.write(json.dumps(self.to_dict(), ensure_ascii=False, indent=4))
+        while True:
+            try:
+                output_dir.mkdir(parents=True)
+                break
+            except FileExistsError:
+                output_dir = save_dir.joinpath(f"{self.name}_{counter}")
+                counter += 1
 
         try:
+            if save_metadata:
+                async with aiofiles.open(output_dir.joinpath("metadata.json"), "w", encoding="utf-8") as f:
+                    await f.write(json.dumps(self.to_dict(), ensure_ascii=False, indent=4))
+
             return await self._do_download(
                 output_dir=output_dir,
                 callback=callback,
@@ -473,9 +477,9 @@ class ParseResult(ABC):  # noqa: B024
                 proxy=proxy,
                 connections=connections,
             )
-        except Exception as e:
+        except (Exception, asyncio.CancelledError):
             shutil.rmtree(output_dir, ignore_errors=True)
-            raise e
+            raise
 
     def download_sync(
         self,

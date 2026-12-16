@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -218,6 +219,8 @@ class YoutubeVideo:
     scheduled_at: datetime | None = None
     fallback_thumbnail: str = ""
     """Original player image if downloading the Shorts preview fails."""
+    needs_shorts_cover: bool = False
+    """Resolve the optional portrait image only when downloading the video."""
 
     @property
     def author_url(self) -> str:
@@ -873,13 +876,24 @@ async def fetch_video_metadata(
     if not video.thumbnail:
         renderer = (data.get("microformat") or {}).get("playerMicroformatRenderer") or {}
         video.thumbnail = youtube_cover.player_cover(renderer, video_id)
-    if not (upcoming or video.is_live) and youtube_cover.is_portrait(
+    video.needs_shorts_cover = not (upcoming or video.is_live) and youtube_cover.is_portrait(
         data.get("streamingData") or {}, shorts_hint=shorts_hint,
-    ):
-        portrait = await youtube_cover.shorts_cover(video_id, proxy=proxy, user_agent=_WATCH_USER_AGENT)
-        if portrait and portrait != video.thumbnail:
-            video.fallback_thumbnail, video.thumbnail = video.thumbnail, portrait
+    )
     return video
+
+
+_SHORTS_COVER_TIMEOUT = 3.0
+
+
+async def fetch_portrait_cover(video_id: str, *, proxy: str | None) -> str:
+    """An optional, bounded lookup; caller cancellation must still propagate."""
+    try:
+        async with asyncio.timeout(_SHORTS_COVER_TIMEOUT):
+            return await youtube_cover.shorts_cover(video_id, proxy=proxy, user_agent=_WATCH_USER_AGENT)
+    except Exception as exc:
+        # Never log raw signed URLs or proxy credentials. Keep the player image on failure.
+        logger.debug("YouTube optional cover unavailable: {}", type(exc).__name__)
+        return ""
 
 
 async def _request_player(

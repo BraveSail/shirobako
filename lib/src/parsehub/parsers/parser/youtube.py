@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -15,7 +16,13 @@ from ...provider_api.youtube import (
     post_id_from_url,
 )
 from ...provider_api.youtube_native import download_standard_video
-from ...provider_api.youtube_video import SelectedStreams, YoutubeVideo, YoutubeVideoError, fetch_video_metadata
+from ...provider_api.youtube_video import (
+    SelectedStreams,
+    YoutubeVideo,
+    YoutubeVideoError,
+    fetch_portrait_cover,
+    fetch_video_metadata,
+)
 from ...types import (
     DownloadResult,
     ImageRef,
@@ -74,7 +81,7 @@ class YtbParse(BaseParser):
             height=0,
             duration=info.duration,
         )
-        return YtbVideoParseResult(info=info, selected=selected, cookie=cookie)
+        return YtbVideoParseResult(info=info, selected=selected, cookie=cookie, cover_proxy=self.proxy)
 
     # ------------------------------------------------------------------ 帖子
 
@@ -177,14 +184,21 @@ class YtbParse(BaseParser):
 class YtbVideoParseResult(VideoParseResult):
     """YouTube video metadata; the SABR worker resolves fresh media on download."""
 
-    def __init__(self, *, info: YoutubeVideo, selected: SelectedStreams, cookie: str | None = None):
+    def __init__(
+        self,
+        *,
+        info: YoutubeVideo,
+        selected: SelectedStreams,
+        cookie: str | None = None,
+        cover_proxy: str | None = None,
+    ):
         self.info = info
         self.selected = selected
         self.cookie = None if info.is_upcoming else cookie
         self.is_upcoming = info.is_upcoming
         self.scheduled_at = info.scheduled_at
-        self.thumbnail_url = info.thumbnail
-        """Use the same private session for lookup and SABR source lookup."""
+        # Keep the original parser route, independently of the SABR downloader proxy.
+        self._cover_proxy = cover_proxy
         super().__init__(
             title=info.title,
             content=info.description,
@@ -204,6 +218,11 @@ class YtbVideoParseResult(VideoParseResult):
                 ext=selected.ext,
             ),
         )
+
+    @property
+    def thumbnail_url(self) -> str:
+        # The display translation is a shallow copy and shares info and the VideoRef.
+        return self.info.thumbnail
 
     def to_dict(self) -> dict:
         data = super().to_dict()
@@ -230,9 +249,25 @@ class YtbVideoParseResult(VideoParseResult):
             if callback is not None:
                 await callback(current, total, unit, *callback_args, **(callback_kwargs or {}))
 
-        media = await download_standard_video(
-            self.info.video_id, output_dir=Path(output_dir), expected_duration=self.info.duration,
-            live_seconds=_LIVE_CAPTURE_SECONDS if self.info.is_live else 0, cookie=self.cookie, proxy=proxy,
-            progress=report_progress if callback is not None else None,
-        )
-        return DownloadResult(media, output_dir)
+        # All three entry points reach download only after the first report.
+        cover = None
+        if self.info.needs_shorts_cover:
+            cover = asyncio.create_task(fetch_portrait_cover(self.info.video_id, proxy=self._cover_proxy))
+        try:
+            media = await download_standard_video(
+                self.info.video_id, output_dir=Path(output_dir), expected_duration=self.info.duration,
+                live_seconds=_LIVE_CAPTURE_SECONDS if self.info.is_live else 0, cookie=self.cookie, proxy=proxy,
+                progress=report_progress if callback is not None else None,
+            )
+            if cover is not None:
+                portrait = await cover
+                if portrait and portrait != self.info.thumbnail:
+                    self.info.fallback_thumbnail, self.info.thumbnail = self.info.thumbnail, portrait
+                    if isinstance(self.media, VideoRef):
+                        self.media.thumb_url = portrait
+                self.info.needs_shorts_cover = False
+            return DownloadResult(media, output_dir)
+        finally:
+            if cover is not None and not cover.done():
+                cover.cancel()
+                await asyncio.gather(cover, return_exceptions=True)

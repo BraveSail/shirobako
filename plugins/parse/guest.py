@@ -341,6 +341,7 @@ async def _answer(
         reporter,
         parse_result=parse_result,
         singleflight=False,
+        video_cover=config.video_cover,
         prepare_display=_use_display if translate else None,
         t=_t,
     ) as pipeline:
