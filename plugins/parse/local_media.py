@@ -13,6 +13,8 @@ from curl_cffi import CurlMime, CurlOpt
 from curl_cffi.requests import AsyncSession, RequestsError
 from pyrogram import enums, types
 
+from plugins.parse.photo_upload import photo_rejected, photo_replacement, upload_photo_id
+
 if TYPE_CHECKING:
     from plugins.parse.sender import MessageSender
 
@@ -28,8 +30,10 @@ _TEXT_TYPES = {"DateTime": "date_time", "CustomEmoji": "custom_emoji", "TextMent
 
 
 class MediaForm:
-    def __init__(self) -> None:
+    def __init__(self, replacements: dict[Path, str | Path] | None = None) -> None:
         self.files: dict[Path, str] = {}
+        self.photos: set[Path] = set()
+        self.replacements = replacements or {}
 
     def attachment(self, value: str | Path) -> str | None:
         if not value:
@@ -66,7 +70,13 @@ class MediaForm:
         cls = type(obj).__name__
         if isinstance(obj, types.InputMedia):
             kind = cls.removeprefix("InputMedia").lower()
-            data = {"type": kind, "media": self.attachment(obj.media)}
+            value = obj.media
+            if kind == "photo" and self.replacements:
+                value = self.replacements.get(Path(value), value)
+            ref = self.attachment(value)
+            if kind == "photo" and ref and ref.startswith("attach://"):
+                self.photos.add(Path(value))
+            data = {"type": kind, "media": ref}
             for attr in ("width", "height", "duration", "supports_streaming", "has_spoiler"):
                 if (value := getattr(obj, attr, None)) is not None:
                     data[attr] = value
@@ -152,6 +162,31 @@ async def post_media(
     fields = {"rich_message": form.encode(rich), "chat_id": sender.msg.chat.id}
     if not form.files:
         return None
+    try:
+        return await _submit(sender, fields, form, edit_target, reply_markup, token)
+    except LocalAPIError as exc:
+        if not form.photos or not photo_rejected(exc.code, str(exc), photos_only=form.photos == form.files.keys()):
+            raise
+
+    async def retry(replacements: dict[Path, str | Path]) -> dict:
+        updated = MediaForm(replacements)
+        payload = {"rich_message": updated.encode(rich), "chat_id": sender.msg.chat.id}
+        return await _submit(sender, payload, updated, edit_target, reply_markup, token)
+
+    if len(form.photos) == 1:
+        source, = form.photos
+        async with photo_replacement(source) as replacement:
+            return await retry({source: replacement})
+    # Bot API may reject a whole message without identifying the bad image.
+    # Check each unique photo with UploadMedia; never transcode all its siblings.
+    uploads = {path: await upload_photo_id(sender.cli, str(path)) for path in form.files if path in form.photos}
+    return await retry(uploads)
+
+
+async def _submit(
+    sender: MessageSender, fields: dict, form: MediaForm, edit_target: types.Message | None,
+    reply_markup: types.InlineKeyboardMarkup | None, token: str,
+) -> dict:
     if reply_markup is not None:
         fields["reply_markup"] = form.encode(reply_markup)
     if business := getattr(sender.msg, "business_connection_id", None):

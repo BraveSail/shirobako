@@ -103,23 +103,20 @@ def test_small_image_is_left_alone(tmp_path):
 # ---------------------------------------------------------------- 全链路
 
 
-def test_process_image_handles_a_lying_palette_png_end_to_end(tmp_path):
-    """端到端: 比例正常的"后缀撒谎"调色板图, 走 ``process_image`` 不再失败。
-
-    （尺寸选 2700x1200 —— 横图比例 2.25 < 20, 不会进填充/切割, 只触发降采样。）
-    """
-    import asyncio
-
+def test_process_image_preserves_oversized_palette_png_even_with_wrong_suffix(tmp_path):
+    """静态照片只校正文件名，不能沿用视频封面的降采样策略。"""
     unit = _unit(tmp_path)
     src = _write_image(tmp_path / "001_欺骗.jpg", "PNG", "P", _OVERSIZED)
+    before = src.read_bytes()
 
     result = asyncio.run(unit.process_image(src))
 
     assert len(result.output_paths) == 1
     out = result.output_paths[0]
+    assert out.suffix == ".png" and out.read_bytes() == before
     with Image.open(out) as img:
         assert img.format == "PNG"
-        assert max(img.size) == 2560
+        assert img.mode == "P" and img.size == _OVERSIZED
 
 
 # ---------------------------------------------------------------- 后缀 vs 真实内容
@@ -210,17 +207,17 @@ def test_bmp_is_sent_as_is(tmp_path):
         assert img.format == "BMP"
 
 
-def test_tiff_is_still_transcoded(tmp_path):
-    """表外格式（TIFF）仍必须本地重编码 —— 实测服务端报 ``IMAGE_PROCESS_FAILED``。"""
+def test_tiff_is_not_transcoded_before_rejection(tmp_path):
+    """即使曾被拒绝的 TIFF 也要先尝试直接上传。"""
     unit = _unit(tmp_path)
     src = _write_image(tmp_path / "006_pic.tiff", "TIFF", "RGB", (400, 300))
+    before = src.read_bytes()
 
     result = asyncio.run(unit.process_image(src))
 
-    out = result.output_paths[0]
-    assert out.suffix == ".jpg"
-    with Image.open(out) as img:
-        assert img.format == "JPEG"
+    assert result.output_paths == [src]
+    assert src.read_bytes() == before
+    assert list((tmp_path / "out").iterdir()) == []
 
 
 def test_gif_keeps_frames_and_only_aligns_ext(tmp_path):

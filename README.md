@@ -42,7 +42,7 @@ builds, tests and deploys everything. See
 - 🎬 **Multi-platform parsing** — Parse content from 22 major platforms, including Douyin, Bilibili, YouTube,
   Xiaohongshu, and Twitter
 - ⚡ **Inline mode** — Parse a link from any chat by typing `@BotUsername <link>`
-- 🖼️ **Telegram-ready media** — Automatic transcoding, long-image splitting, and large-video segmentation
+- 🖼️ **Photo quality** — The bot uploads original photo bytes first and converts only rejected photos. Telegram may resize previews. Use `/raw <URL>` to receive the original file.
 - 📰 **Rich formatting** — The body is sent as a Telegram rich message that keeps the original
   layout, with publish time, view count and source in the footer
 - 📦 **Multiple delivery modes** — Online preview, original file, or packaged download

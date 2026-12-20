@@ -31,6 +31,7 @@ from pyrogram.types import (
 from log import logger
 from plugins.parse.covers import VideoCover
 from plugins.parse.notes import ParseNote, append_content_blocks, note_block
+from plugins.parse.photo_upload import photo_rpc_rejected, upload_photo_id
 
 if TYPE_CHECKING:
     from pyrogram import Client
@@ -311,7 +312,6 @@ def build_rich_media(
         file_paths = processed.output_paths or [processed.source.path]
         for file_path in file_paths:
             file_path_str = str(file_path)
-            width, height, duration = resolve_media_info(processed, file_path_str)
             kind = RICH_MEDIA_KIND.get(type(processed.source))
             if kind is None:
                 continue
@@ -322,6 +322,7 @@ def build_rich_media(
                 case AniFile():
                     item = InputMediaAnimation(media=file_path_str, has_spoiler=is_sensitive)
                 case VideoFile():
+                    width, height, duration = resolve_media_info(processed, file_path_str)
                     thumb_url = str(getattr(media_ref, "thumb_url", "") or "")
                     prepared = thumbs.get(thumb_url) if video_cover else None
                     thumb = prepared.thumb if isinstance(prepared, VideoCover) else prepared
@@ -337,6 +338,7 @@ def build_rich_media(
                         supports_streaming=True,
                     )
                 case LivePhotoFile():
+                    width, height, duration = resolve_media_info(processed, file_path_str)
                     # 实况照片本身就是一张图 + 一段视频, 用图片那半当封面最贴切
                     item = InputMediaVideo(
                         media=processed.source.video_path,
@@ -661,7 +663,13 @@ def rich_cache_entry(
     """
     # 两个都是 bot 侧模块, 函数内延迟导入避免循环依赖 (与上面的 helper 同一手法)
     from plugins.helpers import get_parse_author_name
-    from services.cache import CONTENT_VERSION, FOOTER_META_FIELDS_VERSION, CacheEntry, CacheParseResult
+    from services.cache import (
+        CONTENT_VERSION,
+        FOOTER_META_FIELDS_VERSION,
+        PHOTO_UPLOAD_VERSION,
+        CacheEntry,
+        CacheParseResult,
+    )
 
     document = getattr(parse_result, "document", None)
     status = getattr(parse_result, "x_status", None)
@@ -700,6 +708,7 @@ def rich_cache_entry(
         _logger.warning(f"缓存媒体的 URL 数不符, 本次不写 URL: urls={len(url_list)}, media={len(media or [])}")
 
     return CacheEntry(
+        photo_upload_version=PHOTO_UPLOAD_VERSION,
         parse_result=CacheParseResult(
             title=parse_result.title,
             content=parse_result.content,
@@ -898,7 +907,7 @@ async def upload_media_for_cache(
     同一份 ``InputRichMessageMedia`` 列表 —— 敏感路径只是**发送时**改用 blocks 渲染, 所以
     这个函数对两者一样有效 (原先只给 markdown 路径记账, 敏感内容因此每次都重新下载)。
     """
-    from pyrogram.file_id import FileId, FileType, ThumbnailSource
+    from pyrogram.file_id import FileId, FileType
 
     from services.cache import CacheMedia, CacheMediaType
 
@@ -913,28 +922,10 @@ async def upload_media_for_cache(
         is_photo = isinstance(inner, InputMediaPhoto)
         try:
             if is_photo:
-                uploaded = await cli.invoke(
-                    raw.functions.messages.UploadMedia(
-                        peer=raw.types.InputPeerSelf(),
-                        media=raw.types.InputMediaUploadedPhoto(file=await cli.save_file(source)),
-                    )
-                )
-                photo = uploaded.photo
-                sizes = list(getattr(photo, "sizes", None) or [])
-                biggest = max(sizes, key=lambda s: getattr(s, "w", 0) * getattr(s, "h", 0)) if sizes else None
-                file_id = FileId(
-                    file_type=FileType.PHOTO,
-                    dc_id=photo.dc_id,
-                    media_id=photo.id,
-                    access_hash=photo.access_hash,
-                    file_reference=photo.file_reference,
-                    thumbnail_source=ThumbnailSource.THUMBNAIL,
-                    thumbnail_file_type=FileType.PHOTO,
-                    thumbnail_size=getattr(biggest, "type", "") or "",
-                    volume_id=0,
-                    local_id=0,
-                ).encode()
-                item.media = InputMediaPhoto(file_id)
+                file_id = await upload_photo_id(cli, source)
+                # Blocks share this object. Reuse successful uploads even if an
+                # unrelated sibling later prevents caching the complete result.
+                inner.media = file_id
                 entries.append(CacheMedia(type=CacheMediaType.PHOTO, file_id=file_id))
             else:
                 # 封面: 本地文件必须**一起上传**才存得进 document 的缩略图里。
@@ -1001,6 +992,8 @@ async def upload_media_for_cache(
                     entries.append(CacheMedia(type=CacheMediaType.VIDEO, file_id=file_id, cover_file_id=cover))
             logger.debug(f"inline 媒体已上传并记账: type={type(entries[-1]).__name__}")
         except Exception as e:  # noqa: BLE001 - 记账失败不能影响发送本身
+            if is_photo and photo_rpc_rejected(e):
+                raise  # The one compatible copy was also refused. Do not re-upload the original.
             logger.warning(f"inline 媒体上传记账失败 (改由后续步骤上传, 只是不写缓存): {type(e).__name__}: {e}")
     return entries
 

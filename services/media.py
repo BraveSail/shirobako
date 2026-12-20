@@ -2,7 +2,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from easy_ai18n import PreLocaleSelector
-from parsehub.types import AnyMediaFile, BrokenMedia, DownloadResult, ProgressUnit
+from parsehub.types import AnyMediaFile, BrokenMedia, DownloadResult, ImageFile, LivePhotoFile, ProgressUnit
 from parsehub.utils.media_info import MediaInfoReader
 
 from log import logger
@@ -63,7 +63,10 @@ async def process_media_files(download_result: DownloadResult) -> list[Processed
             continue
         # 对于实况图片只处理图片, 不处理视频
         logger.debug(f"处理文件: {media_file.path}")
-        result = await processor.process(media_file.path)
+        if isinstance(media_file, LivePhotoFile):
+            result = await processor.process_live_cover(Path(media_file.path))
+        else:
+            result = await processor.process(media_file.path, as_photo=isinstance(media_file, ImageFile))
         logger.debug(f"处理结果: output_paths={result.output_paths}")
         processed_list.append(ProcessedMedia(media_file, result.output_paths, result.temp_dir))
     logger.debug(f"媒体处理完成: 处理数={len(processed_list)}")

@@ -321,6 +321,7 @@ FOOTER_META_FIELDS_VERSION = 1
 #: - 15 = 共享 Document 及媒体来源下标；旧条目沿用原有读门槛。
 CONTENT_VERSION = _CACHE_CONTENT_VERSION
 YOUTUBE_VIDEO_COVER_VERSION = 17
+PHOTO_UPLOAD_VERSION = 1
 
 
 class CacheMedia(BaseModel):
@@ -341,6 +342,8 @@ class CacheEntry(BaseModel):
     media: list[CacheMedia] | None = None
     rich: bool = False
     author_metadata_version: int = 1
+    # Kept independent of source parsing and video cover revisions.
+    photo_upload_version: int = 0
 
 
 def _is_x_status_cache(result: CacheParseResult, url: str) -> bool:
@@ -429,6 +432,12 @@ class PersistentCache:
         if {"quoted_media_count", "reply_media_count"} - entry.parse_result.model_fields_set:
             # 旧缓存不知道引用块里有没有媒体: 复用会让被引用/被回复内容的图/视频丢掉
             self.logger.debug(f"旧缓存缺少引用媒体信息, 重新解析: key={url}")
+            return None
+
+        if entry.photo_upload_version < PHOTO_UPLOAD_VERSION and any(
+            item.type == CacheMediaType.PHOTO for item in entry.media or ()
+        ):
+            self.logger.debug("旧照片缓存需要用原图重新上传")
             return None
 
         minimum = minimum_content_version(

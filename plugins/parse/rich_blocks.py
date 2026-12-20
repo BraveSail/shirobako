@@ -13,6 +13,7 @@ from __future__ import annotations
 import html
 import re
 from collections.abc import Sequence
+from copy import copy
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 from uuid import uuid4
@@ -58,6 +59,7 @@ if TYPE_CHECKING:
 #: 表格行判据与渲染层同源（``plugins.helpers._TABLE_ROW_RE``）——
 #: 正文表格、引用块内表格、preserve_linebreaks 的跳过逻辑共用同一个定义。
 from plugins.helpers import _LIST_CHECKBOX_RE, _LIST_ITEM_RE, _TABLE_ROW_RE, _markdown_list_items, _poll_display
+from plugins.parse.photo_upload import upload_photo
 
 logger = __import__("loguru").logger.bind(name="RichBlocks")
 
@@ -74,7 +76,12 @@ class SpoilerPhotoBlock(InputRichBlock):
     async def write(
         self, *, client: Client, chat_id: int | str | None = None, photos: list, documents: list
     ) -> raw.base.PageBlock:
-        input_media = await self.photo.write(client=client, chat_id=chat_id)
+        async def send(source):
+            photo = copy(self.photo)
+            photo.media = source
+            return await photo.write(client=client, chat_id=chat_id)
+
+        input_media = await upload_photo(self.photo.media, send)
         input_photo = await _get_input_photo(client, chat_id=chat_id, input_media=input_media)
         photos.append(input_photo)
         return raw.types.PageBlockPhoto(

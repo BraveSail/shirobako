@@ -100,8 +100,9 @@ class MediaProcessingUnit:
     #  公共入口
     # ------------------------------------------------------------------ #
 
-    async def process(self, file_path: str | Path) -> MediaProcessResult:
-        media_type = self.get_media_type_by_mime(file_path)
+    async def process(self, file_path: str | Path, *, as_photo: bool = False) -> MediaProcessResult:
+        # A CDN extension need not match the type identified by the downloader.
+        media_type = "image" if as_photo else self.get_media_type_by_mime(file_path)
         self.logger(f"开始处理媒体: path={file_path}, type={media_type}")
         if media_type == "image":
             return await self.process_image(Path(file_path))
@@ -115,6 +116,11 @@ class MediaProcessingUnit:
     # ------------------------------------------------------------------ #
 
     async def process_image(self, file_path: Path) -> MediaProcessResult:
+        """Preserve the downloaded bytes. Only repair the filename before the first upload."""
+        return MediaProcessResult([await asyncio.to_thread(self._align_tg_photo_ext, file_path)])
+
+    async def process_live_cover(self, file_path: Path) -> MediaProcessResult:
+        """Live photos use the video-cover path, not a standalone photo upload."""
         image_format, is_broken, image_mode = await self._detect_image_format(file_path)
         if image_format == "GIF":
             # 动图/多帧图不重编码（转 JPEG 会丢帧），只把后缀对齐到服务端认的名字
@@ -164,8 +170,7 @@ class MediaProcessingUnit:
         URL 与实际字节不一致时（如小黑盒 ``.../xxx.webp?…/format/jpg/…``：URL 说 webp、
         CDN 给 JPEG）整条消息会被 Telegram 拒收，媒体一条都发不出去。
 
-        文件打不开（Pillow 不认）时原样返回 —— 那类留给 ``_img2jpg`` 的 ffmpeg 兜底，
-        不在这里猜。
+        文件打不开（Pillow 不认）时原样返回，收到服务端明确的图片错误后再做转换。
         """
         try:
             with Image.open(file_path) as img:
