@@ -263,3 +263,49 @@ def test_animated_images_never_lose_frames_on_fallback(tmp_path):
         asyncio.run(photo_fallback.encode_photo(path, tmp_path))
     with Image.open(path) as gif:
         assert gif.n_frames == 2
+
+
+def test_noisy_oversized_rgb_can_exceed_pillow_optimized_jpeg_buffer(tmp_path):
+    # Both the original and its lossless PNG are larger than Telegram's photo limit.
+    path = tmp_path / "large.bmp"
+    size = (2700, 1600)
+    image = Image.frombytes("RGB", size, random.Random(3309).randbytes(2700 * 1600 * 3))
+    image.save(path)
+    assert path.stat().st_size > 10_000_000
+    out = asyncio.run(photo_fallback.encode_photo(path, tmp_path))
+    assert 0 < out.stat().st_size <= 10_000_000
+    with Image.open(out) as result:
+        result.load()
+        assert 2000 < result.width <= size[0]
+        assert abs(result.width / result.height - size[0] / size[1]) < 0.002
+        if result.format == "JPEG":
+            assert JpegImagePlugin.get_sampling(result) == 0
+            assert all(max(table) == 1 for table in result.quantization.values())
+
+
+def test_jpeg_fallback_preserves_quality_on_encoder_error(tmp_path, monkeypatch):
+    image = Image.new("RGB", (320, 240), "teal")
+    source = tmp_path / "test.tiff"
+    image.save(source)
+    real_save = Image.Image.save
+    calls = []
+
+    def save(self, dest, format=None, **kwargs):
+        if format == "PNG":
+            Path(dest).write_bytes(b"x" * 4097)
+            return
+        calls.append(kwargs)
+        if kwargs.get("optimize"):
+            raise OSError("broken data stream when writing image file")
+        real_save(self, dest, format=format, **kwargs)
+
+    monkeypatch.setattr(photo_fallback, "_MAX_BYTES", 4096)
+    monkeypatch.setattr(Image.Image, "save", save)
+    path = asyncio.run(photo_fallback.encode_photo(source, tmp_path))
+    assert calls[:2] == [
+        {"quality": 100, "subsampling": 0, "optimize": True},
+        {"quality": 100, "subsampling": 0},
+    ]
+    with Image.open(path) as saved:
+        assert saved.format == "JPEG" and saved.size == image.size and JpegImagePlugin.get_sampling(saved) == 0
+        assert all(max(table) == 1 for table in saved.quantization.values())

@@ -51,7 +51,15 @@ def _encode(source: Path, folder: Path) -> Path:
             if size <= _MAX_BYTES:
                 return png
             if not alpha:
-                image.save(jpg, format="JPEG", quality=100, subsampling=0, optimize=True)
+                try:
+                    image.save(jpg, format="JPEG", quality=100, subsampling=0, optimize=True)
+                except OSError as exc:
+                    # Pillow's optimized encoder estimates a two-byte-per-pixel
+                    # buffer. Detailed 4:4:4 images can exceed it. Stream the
+                    # same quality instead, but never retry filesystem errors.
+                    if exc.errno is not None:
+                        raise
+                    image.save(jpg, format="JPEG", quality=100, subsampling=0)
                 jpeg_size = jpg.stat().st_size
                 if jpeg_size <= _MAX_BYTES:
                     return jpg
