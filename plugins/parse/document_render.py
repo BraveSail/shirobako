@@ -289,10 +289,13 @@ class _Renderer:
         else:
             body = []
             for is_media, group in groupby(node.children, key=lambda b: b.kind in _MEDIA_KINDS):
-                part = self.children(tuple(group), media)
                 if is_media:
-                    body.extend(_gallery(part))
+                    part = [block for child in group for block in (
+                        self.children(child.children, media) if child.kind == "collage" else self.block(child, media)
+                    )]
+                    body.extend(_main_gallery(part, self.lang, fold=self.fold))
                 else:
+                    part = self.children(tuple(group), media)
                     part = [InputRichBlockParagraph(RichTextItalic(b.text)) if isinstance(b, InputRichBlockParagraph)
                             else b for b in part]
                     body.extend(_fold(part, self.summary) if self.fold else part)
@@ -490,7 +493,7 @@ def build_document_blocks(
             _consume_media(nodes, bucket)  # a hidden card can own explicitly addressed main media
             return []
         rendered = [card for node in nodes for card in render.card(node, bucket)]
-        if nodes and (tail := _gallery(bucket.tail())):
+        if nodes and (tail := _main_gallery(bucket.tail(), lang, fold=not hide_content)):
             if rendered:
                 rendered[0].blocks.extend(tail)
             else:

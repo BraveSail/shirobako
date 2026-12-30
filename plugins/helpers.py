@@ -742,7 +742,15 @@ def build_rich_markdown(
                 logger.warning(f"角色 {role} 没有自己的媒体段, 取未消费的 {pick} 段")
                 media = buckets.pop(pick)
             # 渲染位置由**角色**决定: reply 在正文前、quoted 在正文后
-            (front if role == "reply" else back).append(render_quote_card(block, media, summary=fold_summary)[0])
+            quote_collage_summary = "" if hide_content else _collage_fold_summary(len(media), lang)
+            (front if role == "reply" else back).append(
+                render_quote_card(
+                    block,
+                    media,
+                    summary=fold_summary,
+                    collage_fold_summary=quote_collage_summary,
+                )[0]
+            )
         # 剩下的媒体段（角色没声明 / 对应块不存在）→ 落到正文媒体，不能丢
         media_placeholders = [*media_placeholders, *(m for rest in buckets.values() for m in rest)]
         if not config.hide_desc:
@@ -765,7 +773,15 @@ def build_rich_markdown(
             quote_media_placeholders = ()
         if reply_quote and not config.hide_desc:
             # 被回复的卡片也要能折叠: 以前直接拼进 parts, 1294 字的回复块整屏铺开
-            parts.extend(render_quote_card(reply_quote, reply_media, summary=fold_summary))
+            reply_collage_summary = "" if hide_content else _collage_fold_summary(len(reply_media), lang)
+            parts.extend(
+                render_quote_card(
+                    reply_quote,
+                    reply_media,
+                    summary=fold_summary,
+                    collage_fold_summary=reply_collage_summary,
+                )
+            )
             reply_media = []  # 已安置
         elif not reply_quote:
             # 没有独立的回复块 (例如正文为空): 媒体不能丢, 兜到末尾引用块或正文媒体里
@@ -804,12 +820,7 @@ def build_rich_markdown(
     if hide_content:
         parts.extend(wrap_collage(media_placeholders))
     else:
-        # 摘要里的张数写成**局部变量**再进 f-string: i18n 的 key 取的是占位符**源码**，
-        # 直接写表达式会得到一整串 `len(...) - _COLLAGE_FOLD_THRESHOLD` 进键名。
-        collage_summary = ""
-        if lang and len(media_placeholders) > _COLLAGE_FOLD_THRESHOLD:
-            count = len(media_placeholders) - _COLLAGE_FOLD_THRESHOLD
-            collage_summary = t_[lang](f"🖼 展开其余 {count} 张图片")
+        collage_summary = _collage_fold_summary(len(media_placeholders), lang)
         parts.extend(wrap_collage(media_placeholders, fold_summary=collage_summary))
 
     if (quote or declared_tail) and not config.hide_desc:
@@ -817,7 +828,15 @@ def build_rich_markdown(
         _append_gap_before_card(parts)
     if quote and not config.hide_desc:
         # 被引用/被回复的卡片: 主推自己的媒体要排在它上面 (与 X 上的观感一致)
-        parts.extend(render_quote_card(quote, quote_media_placeholders, summary=fold_summary))
+        quote_collage_summary = "" if hide_content else _collage_fold_summary(len(quote_media_placeholders), lang)
+        parts.extend(
+            render_quote_card(
+                quote,
+                quote_media_placeholders,
+                summary=fold_summary,
+                collage_fold_summary=quote_collage_summary,
+            )
+        )
     # 声明角色时"正文之后"那一侧（quoted）的卡片 —— 与上面原位：在正文与正文媒体之后
     parts.extend(declared_tail)
 
@@ -1492,7 +1511,14 @@ def markdown_needs_blocks(markdown: str) -> bool:
     return bool(_QUOTE_CARD_RE.search(markdown))
 
 
-def render_folded_quote_card(quote: str, media: Sequence[str] = (), *, summary: str = "") -> str:
+def render_folded_quote_card(
+    quote: str,
+    media: Sequence[str] = (),
+    *,
+    summary: str = "",
+    collage_fold_summary: str = "",
+    fold_text: bool = True,
+) -> str:
     """会折叠的引用卡片：容器内 = **预览前几行** + ``<details>`` 折剩余 (+ 图)。
 
     为什么不用 ``<blockquote expandable>``：那个块**只吃 RichText**，而 RichText 里
@@ -1508,7 +1534,7 @@ def render_folded_quote_card(quote: str, media: Sequence[str] = (), *, summary: 
     body = _quote_body(quote)
     # 署名行单独一段、不参与折叠: 否则它一个就把预览配额吃光, 正文一行都露不出来
     author_line, text = _split_quote_author(body)
-    preview, rest = split_fold_preview(text)
+    preview, rest = split_fold_preview(text) if fold_text else (text, "")
     parts: list[str] = []
     if author_line:
         parts.append(author_line)
@@ -1520,11 +1546,17 @@ def render_folded_quote_card(quote: str, media: Sequence[str] = (), *, summary: 
     if rest:
         folded_summary = summary or _DEFAULT_FOLD_SUMMARY
         parts.append(f"<details><summary>{folded_summary}</summary>\n\n{rest}\n\n</details>")
-    parts.extend(wrap_collage(media))
+    parts.extend(wrap_collage(media, fold_summary=collage_fold_summary))
     return "<blockquote>\n\n" + "\n\n".join(parts) + "\n\n</blockquote>"
 
 
-def render_quote_card(quote: str, media: Sequence[str] = (), *, summary: str = "") -> list[str]:
+def render_quote_card(
+    quote: str,
+    media: Sequence[str] = (),
+    *,
+    summary: str = "",
+    collage_fold_summary: str = "",
+) -> list[str]:
     """渲染一张引用卡片（含它自己的媒体），返回若干段。
 
     **媒体的位置取决于折没折叠**（真机实测）：
@@ -1533,17 +1565,24 @@ def render_quote_card(quote: str, media: Sequence[str] = (), *, summary: str = "
       虽然能出图，却会把块**退化成不可折叠**的普通引用块。
     - 普通 ``<blockquote>`` 内 ``![]()`` **正常出图**。
 
-    ⇒ 会折叠 + 带媒体时改用容器写法（图留在块内，见 ``render_folded_quote_card``）；
-    不折叠时把媒体接进块**内**（语义上属于引用内容）；
-    不带媒体时只用折叠块（块里没图，没有上面的问题）。
+    ⇒ 文字或图集任一需要折叠时改用容器写法（图与折叠按钮都留在块内，见
+    ``render_folded_quote_card``）；都不折叠时把媒体接进块**内**（语义上属于引用内容）。
     """
     if not quote:
         return []
-    if quote_will_fold(quote):
-        # 统一: 长引用一律「容器 + 按钮」, 不论有没有媒体 —— 两种形态的观感不一致
-        # 会让人以为坏了 (用户要求全部统一)。容器内留前几行当预览, 不用 expandable
-        # 那种"整块一起折"的老形态。
-        return [render_folded_quote_card(quote, media, summary=summary)]
+    fold_text = quote_will_fold(quote)
+    fold_media = bool(collage_fold_summary) and len(media) > _COLLAGE_FOLD_THRESHOLD
+    if fold_text or fold_media:
+        # 统一: 长引用或超阈值图集一律「容器 + 按钮」，文字与图集折叠块在容器内平级不嵌套。
+        return [
+            render_folded_quote_card(
+                quote,
+                media,
+                summary=summary,
+                collage_fold_summary=collage_fold_summary,
+                fold_text=fold_text,
+            )
+        ]
     marked = quote_with_divider(quote)
     if media:
         return [attach_quote_media(marked, media)]
@@ -1554,6 +1593,18 @@ def render_quote_card(quote: str, media: Sequence[str] = (), *, summary: str = "
 #: 前 ``_COLLAGE_FOLD_THRESHOLD`` 张留在外面当预览 —— 与正文长文折叠同一套观感
 #: (收起时不能只剩一个按钮, 那样看不到一点内容)。
 _COLLAGE_FOLD_THRESHOLD = 4
+
+
+def _collage_fold_summary(media_count: int, lang: str) -> str:
+    """超过图集折叠阈值时生成本地化摘要；否则返回空串。
+
+    摘要里的张数写成局部变量 ``count`` 再进 f-string: i18n 的 key 取的是占位符**源码**，
+    直接写表达式会得到一整串表达式进键名。
+    """
+    if not lang or media_count <= _COLLAGE_FOLD_THRESHOLD:
+        return ""
+    count = media_count - _COLLAGE_FOLD_THRESHOLD
+    return t_[lang](f"🖼 展开其余 {count} 张图片")
 
 
 def _collage(placeholders: Sequence[str]) -> str:
@@ -1571,7 +1622,7 @@ def wrap_collage(placeholders: Sequence[str], *, fold_summary: str = "") -> list
     时切成「前几张图集 + ``<details>`` 折其余」—— 一次铺十几张图会占满整屏。
 
     ``fold_summary`` 为空则永不折叠: 调用方在**自己已经处于折叠块内**时应当留空
-    (例如引用卡片、手动打码 —— 客户端对嵌套折叠没有保证)。
+    (例如手动打码 —— 客户端对嵌套折叠没有保证)。
     """
     if len(placeholders) <= 1:
         return list(placeholders)

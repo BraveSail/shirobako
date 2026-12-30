@@ -242,3 +242,39 @@ def test_media_only_reply_and_failed_media_link_stay_with_their_role():
     assert isinstance(reply.blocks[3], tl.PageBlockCollage)
     assert _media(reply) == [(201, True), (202, True), (203, True)]
     assert _media(main) == [(101, True)] and _media(quote) == [(301, True)]
+
+
+def test_related_cards_fold_media_beyond_four_and_skip_folding_under_manual_spoiler():
+    result = _result(
+        XPost((TextRun("main"),)),
+        reply=XPost((TextRun("r" * 550),), "ReplyAuthor"),
+        quoted=XPost((TextRun("short quoted"),), "QuoteAuthor"),
+    )
+    reply_media = [_photo(200 + i) for i in range(6)]
+    quoted_media = [_photo(300 + i) for i in range(5)]
+    blocks = _wire(
+        result, lang="zh-hans", settings={"hide_source": True},
+        reply_media=reply_media, quoted_media=quoted_media,
+    )
+    reply_card, main_body, quoted_card = blocks
+    assert _text(main_body) == "main"
+    reply_details = [b for b in reply_card.blocks if isinstance(b, tl.PageBlockDetails)]
+    assert len(reply_details) == 2
+    assert isinstance(reply_card.blocks[-2], tl.PageBlockCollage)
+    assert _media(reply_card.blocks[-2]) == [(200 + i, True) for i in range(4)]
+    assert _text(reply_details[1].title) == "🖼 展开其余 2 张图片"
+    assert _media(reply_details[1]) == [(204, True), (205, True)]
+
+    assert isinstance(quoted_card.blocks[-2], tl.PageBlockCollage)
+    assert _media(quoted_card.blocks[-2]) == [(300 + i, True) for i in range(4)]
+    assert isinstance(quoted_card.blocks[-1], tl.PageBlockDetails)
+    assert _text(quoted_card.blocks[-1].title) == "🖼 展开其余 1 张图片"
+    assert _media(quoted_card.blocks[-1]) == [(304, True)]
+
+    spoiled = _wire(
+        result, lang="zh-hans", hide_content="#剧透", settings={"hide_source": True},
+        reply_media=reply_media, quoted_media=quoted_media,
+    )
+    all_details = [node for node in _nodes(spoiled) if isinstance(node, tl.PageBlockDetails)]
+    assert len(all_details) == 1
+    assert _media(all_details[0]) == [(200 + i, True) for i in range(6)] + [(300 + i, True) for i in range(5)]

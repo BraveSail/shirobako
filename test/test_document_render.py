@@ -262,3 +262,54 @@ def test_hide_desc_drops_role_content_not_main_attachments_or_custom_note():
         main_media=[_slot(1, 11), _slot(2, 12)], reply_media=[_slot(7, 17)], custom_content="**app note**",
     )
     assert _text(blocks) == "app note#tag" and _photos(blocks) == [12]
+
+
+def test_quote_card_media_folds_after_four_for_explicit_collage_and_tail_slots():
+    reply = Block("quote", runs=(TextRun("reply signer"),), children=(paragraph("R" * 510),), role="reply")
+    quoted = Block(
+        "quote",
+        runs=(TextRun("quoted signer"),),
+        children=(paragraph("short quote"), Block("collage", children=tuple(_media(i) for i in range(6)))),
+        role="quoted",
+    )
+    blocks = _render(
+        reply, paragraph("main"), quoted, lang="zh-hans",
+        reply_media=[_slot(i, 100 + i) for i in range(6)],
+        quoted_media=[_slot(i, 200 + i) for i in range(6)],
+    )
+    reply_card, quoted_card = _of(blocks, tl.PageBlockBlockquoteBlocks)
+    # Reply card has long text AND 6 unaddressed tail media -> two sibling Details inside the quote card.
+    reply_details = [b for b in reply_card.blocks if isinstance(b, tl.PageBlockDetails)]
+    assert len(reply_details) == 2
+    assert all(not _of(d.blocks, tl.PageBlockDetails) for d in reply_details)
+    assert isinstance(reply_card.blocks[-2], tl.PageBlockCollage)
+    assert _photos(reply_card.blocks[-2]) == [100, 101, 102, 103]
+    assert _text(reply_details[1].title) == "🖼 展开其余 2 张图片"
+    assert _photos(reply_details[1]) == [104, 105]
+    # Quoted card has explicit collage child of 6 media -> folds first 4 outside, 2 inside Details.
+    assert isinstance(quoted_card.blocks[-2], tl.PageBlockCollage)
+    assert _photos(quoted_card.blocks[-2]) == [200, 201, 202, 203]
+    assert isinstance(quoted_card.blocks[-1], tl.PageBlockDetails)
+    assert _text(quoted_card.blocks[-1].title) == "🖼 展开其余 2 张图片"
+    assert _photos(quoted_card.blocks[-1]) == [204, 205]
+
+
+def test_quote_card_four_media_does_not_fold_and_manual_hide_disables_card_media_fold():
+    reply_four = Block("quote", children=(paragraph("four"), *(_media(i) for i in range(4))), role="reply")
+    blocks_four = _render(
+        reply_four, paragraph("main"), lang="zh-hans",
+        reply_media=[_slot(i, 30 + i) for i in range(4)],
+    )
+    assert not _of(blocks_four, tl.PageBlockDetails)
+    assert _photos(blocks_four) == [30, 31, 32, 33]
+
+    reply_six = Block("quote", children=(paragraph("six"),), role="reply")
+    quoted_six = Block("quote", children=(paragraph("q"), *(_media(i) for i in range(6))), role="quoted")
+    hidden = _render(
+        reply_six, paragraph("main"), quoted_six, lang="zh-hans", hide_content="#nsfw",
+        reply_media=[_slot(i, 40 + i) for i in range(6)],
+        quoted_media=[_slot(i, 50 + i) for i in range(6)],
+    )
+    (outer_details,) = _of(hidden, tl.PageBlockDetails)
+    assert _text(outer_details.title) == "⚠️ #nsfw"
+    assert _photos(outer_details) == [*range(40, 46), *range(50, 56)]

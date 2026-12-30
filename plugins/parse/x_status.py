@@ -185,7 +185,7 @@ def _related(
                 blocks.append(InputRichBlockDivider())
         blocks.extend(descendants)
     if blocks or media:
-        return InputRichBlockBlockQuotation([*blocks, *_gallery(media)])
+        return InputRichBlockBlockQuotation([*blocks, *_main_gallery(media, lang, fold=fold)])
     return None
 
 
