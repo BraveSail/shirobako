@@ -33,10 +33,12 @@
 2726326e3e92: Dieser Befehl ist dem Super-Administrator vorbehalten
 27350d00b70d: Hochladen...
 295bb704f520: Sprache
+29d3526dc6c1: '{target} ist ein konfigurierter Super-Admin (ADMIN_USERS); zum Entfernen .env bearbeiten'
 2bc28481a223: Automatisches Löschen von Linknachrichten
 2c055973c8bc: Bitte später erneut versuchen oder den Link im Chat senden
 30364e475d07: Das ist nicht Ihre Aktion
 3065ed13e5f9: Original-Link abrufen
+31e96079f781: Originalthema ansehen
 33ccc7a4682a: Nicht unterstützte Plattform
 35277da314ea: Sie sind nicht berechtigt, diesen Befehl zu verwenden
 373e2207fa07: Kein Cache
@@ -45,6 +47,7 @@
 39b75e75d433: Video-Cover
 39d2213b4a9a: Die Whitelist ist leer
 3a6fc1464f5f: Nicht in der Whitelist
+3b7bbaf61c8f: Geplant für
 3d3eeb2bc9cd: Unbekannte Konfigurationsoption
 3fea7ca76cde: Reaktionen
 405ba1795958: Themen-Konfiguration
@@ -81,6 +84,7 @@
 4a95dc279e92: '**Senden Sie einen Freigabelink zum Parsen**'
 4e9ce9dfe13d: Titel ausblenden
 4fb5f29ee802: Bitte füge einen Link hinzu oder antworte auf eine Nachricht
+51879c5df92c: Keine Analyseergebnisse
 5348dcac296c: Parsing fehlgeschlagen
 55374d7b243c: Kommentare
 569c1f28ab00: Verpacken...
@@ -92,6 +96,7 @@
 5f3b5d4e0055: '**Befehle:**'
 5f411223ca5a: Zurück
 607e7a4f377f: Aufrufe
+626af56154f3: Geplante Zeit erreicht, warte auf den Start
 6740d8c7b274: Nachricht beantworten
 6769c172299c: Sie sind kein Administrator dieses Chats und dürfen die Konfiguration nicht ändern.
 68957ac274c5: Herunterladen... | {current * 100 / total:.0f}%
@@ -111,11 +116,14 @@
 
   <b>Problemmeldung: @MisakaSisters</b>'
 816de50b9e0e: Bitte geben Sie den Link im Chatfenster ein
+83137c83f049: Noch nicht live
 8472b9d2a8a9: Stimmen
 868afb493654: Konfigurationsziel wählen
 876f8af3d499: '**Quellcode: [GitHub](https://github.com/BraveSail/shirobako)**'
 8a8672da4ab7: Nicht unterstützte Konfigurationsoption
+8e5cfa901e4c: Originalvideo ansehen
 91f015aa09bc: Antworte auf die Nachricht von jemandem oder gib eine Benutzer-ID an
+928956c8dc64: Die ausgewählte Nachricht wurde ersetzt oder gelöscht, bevor Medien angehängt werden konnten; der Inhalt ist zwischengespeichert – einfach erneut auswählen
 945599b91845: Parsing-Fortschritt deaktivieren
 968e5675d74c: '**Unterstützte Plattformen:**'
 9b3dbf3e3f85: Untere "Quelle" ausblenden
@@ -124,6 +132,7 @@
 a3e3b88377c8: Start
 a4acafd79982: Bereits in der Whitelist
 ab480060abb1: Fehlerprotokolle nicht anzeigen
+abb4f126ca1f: 'Analysefehler:'
 ad4fff48f141: Keine Berechtigung
 ad66098d7867: Fehlerprotokolle behalten
 aef1e20b40db: „{title}“
@@ -131,8 +140,10 @@ b1dae9bc5cab: Administrator
 b3bbb48dcb10: Zu häufige Analyse, bitte versuche es nach {e.retry_after:.1f} Sekunden erneut
 b6aaf8f2a2be: Persönliche Konfiguration in der Gruppe
 b765e4eb1844: Original-Link
+be009335de36: Herunterladen... | {min(100, current * 100 / total):.0f}%
 be6f406c8f81: Persönliche Konfiguration
 bebccdf7a76e: Ungültiges Link-Format
+c01631f515e4: Startzeit nicht bekannt gegeben
 c039b80e17dd: Aggregiertes Parsing
 c11154582f8a: Einführung ausblenden
 c2236f70c559: Cache-Parsing umgehen
@@ -143,6 +154,7 @@ c909e6eb65aa: Anteil
 d147c9a262cf: X hat keine Übersetzung geliefert (dieser Beitrag ist evtl. nicht übersetzbar)
 d2282636abc7: Konfigurationspanel
 d34addb9b2f0: Cache gelöscht
+d3f48342eede: Startet in
 d4b153707c28: Nur für Nutzer auf der Whitelist
 d5631690265c: Konfigurationsziel kann nicht erkannt werden
 d5a73b0c7f2f: Hochladen

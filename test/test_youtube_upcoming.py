@@ -50,6 +50,28 @@ def test_schedule_renders_absolute_and_relative_time(seconds):
             assert "等待开播" in _text(blocks)
 
 
+@pytest.mark.parametrize(
+    ("lang", "header", "scheduled_label", "starts_label", "unannounced", "waiting"),
+    [
+        ("ja-jp", "配信開始前", "配信予定", "開始まで", "配信予定時刻は未公開です", "予定時刻を過ぎました"),
+        ("en-us", "Not live yet", "Scheduled", "Starts in", "Start time not announced", "waiting to go live"),
+        ("zh-hant", "尚未開播", "預計開播", "距開播", "預計開播時間未公布", "等待開播"),
+    ],
+)
+def test_schedule_labels_are_localized(lang, header, scheduled_label, starts_label, unannounced, waiting):
+    future = datetime.now(UTC) + timedelta(hours=2)
+    future_text = _text(_render(fields={"is_upcoming": True, "scheduled_at": future}, lang=lang))
+    assert header in future_text and scheduled_label in future_text and starts_label in future_text
+    assert "尚未开播" not in future_text and "预计开播" not in future_text and "距开播" not in future_text
+
+    unannounced_text = _text(_render(fields={"is_upcoming": True, "scheduled_at": None}, lang=lang))
+    assert header in unannounced_text and unannounced in unannounced_text
+
+    past = datetime.now(UTC) - timedelta(hours=1)
+    past_text = _text(_render(fields={"is_upcoming": True, "scheduled_at": past}, lang=lang))
+    assert header in past_text and waiting in past_text
+
+
 def test_upcoming_inline_is_text_only_with_cover(monkeypatch):
     meta = YoutubeVideo(video_id=VIDEO, title="scheduled", description="body", is_upcoming=True,
                         scheduled_at=datetime.fromtimestamp(1798728300, UTC),

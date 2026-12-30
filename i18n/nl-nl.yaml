@@ -33,10 +33,12 @@
 2726326e3e92: Dit commando is alleen voor de superbeheerder
 27350d00b70d: Bezig met uploaden...
 295bb704f520: Taal
+29d3526dc6c1: '{target} is een geconfigureerde superbeheerder (ADMIN_USERS); bewerk .env om te verwijderen'
 2bc28481a223: Automatisch verwijderde linkberichten
 2c055973c8bc: Probeer het later opnieuw of stuur de link in de chat
 30364e475d07: Dit is niet jouw actie
 3065ed13e5f9: Oorspronkelijke link ophalen
+31e96079f781: Origineel onderwerp bekijken
 33ccc7a4682a: Niet-ondersteund platform
 35277da314ea: Je mag dit commando niet gebruiken
 373e2207fa07: Geen cache
@@ -45,6 +47,7 @@
 39b75e75d433: Videominiatuur
 39d2213b4a9a: De whitelist is leeg
 3a6fc1464f5f: Staat niet in de whitelist
+3b7bbaf61c8f: Gepland
 3d3eeb2bc9cd: Onbekende configuratieoptie
 3fea7ca76cde: Reacties
 405ba1795958: Topicconfiguratie
@@ -81,6 +84,7 @@
 4a95dc279e92: '**Stuur een deellink om te parsen**'
 4e9ce9dfe13d: Titel verbergen
 4fb5f29ee802: Voeg een link toe of beantwoord een bericht
+51879c5df92c: Geen parseresultaten
 5348dcac296c: Parseren mislukt
 55374d7b243c: Opmerkingen
 569c1f28ab00: Bezig met inpakken...
@@ -92,6 +96,7 @@
 5f3b5d4e0055: '**Opdrachten:**'
 5f411223ca5a: Terug
 607e7a4f377f: weergaven
+626af56154f3: Geplande tijd bereikt, wachten tot het live gaat
 6740d8c7b274: Antwoord op bericht
 6769c172299c: Je bent geen beheerder van deze chat, je hebt geen toestemming om de configuratie te wijzigen
 68957ac274c5: Bezig met downloaden... | {current * 100 / total:.0f}%
@@ -111,11 +116,14 @@
 
   <b>Probleemfeedback: @MisakaSisters</b>'
 816de50b9e0e: Voer een link in het chatvenster in
+83137c83f049: Nog niet live
 8472b9d2a8a9: Stemmen
 868afb493654: Kies configuratiedoel
 876f8af3d499: '**Bron: [GitHub](https://github.com/BraveSail/shirobako)**'
 8a8672da4ab7: Niet-ondersteunde configuratieoptie
+8e5cfa901e4c: Originele video bekijken
 91f015aa09bc: Antwoord op iemands bericht, of geef een gebruikers-ID
+928956c8dc64: Het geselecteerde bericht is vervangen of verwijderd voordat media konden worden toegevoegd; de inhoud staat in de cache, kies het opnieuw voor direct resultaat
 945599b91845: Parsing voortgang uitschakelen
 968e5675d74c: '**Ondersteunde platforms:**'
 9b3dbf3e3f85: Verberg "Bron" onderaan
@@ -124,6 +132,7 @@
 a3e3b88377c8: Start
 a4acafd79982: Staat al in de whitelist
 ab480060abb1: Foutlogboeken niet weergeven
+abb4f126ca1f: 'Parsefout:'
 ad4fff48f141: Geen toestemming
 ad66098d7867: Foutlogboek bewaren
 aef1e20b40db: '"{title}"'
@@ -131,8 +140,10 @@ b1dae9bc5cab: Beheerder
 b3bbb48dcb10: Te vaak geanalyseerd, probeer het opnieuw na {e.retry_after:.1f}s
 b6aaf8f2a2be: Persoonlijke configuratie binnen groep
 b765e4eb1844: Originele link
+be009335de36: Bezig met downloaden... | {min(100, current * 100 / total):.0f}%
 be6f406c8f81: Persoonlijke configuratie
 bebccdf7a76e: Ongeldig linkformaat
+c01631f515e4: Starttijd niet bekendgemaakt
 c039b80e17dd: Geaggregeerde ontleding
 c11154582f8a: Introductie verbergen
 c2236f70c559: Cache-omzeiling parsing
@@ -143,6 +154,7 @@ c909e6eb65aa: Aandeel
 d147c9a262cf: X gaf geen vertaling terug (dit bericht is mogelijk niet vertaalbaar)
 d2282636abc7: Configuratiepaneel
 d34addb9b2f0: Cache gewist
+d3f48342eede: Begint over
 d4b153707c28: Alleen voor gebruikers op de whitelist
 d5631690265c: Kan configuratiedoel niet herkennen
 d5a73b0c7f2f: Uploaden

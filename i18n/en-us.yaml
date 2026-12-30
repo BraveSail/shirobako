@@ -33,10 +33,12 @@
 2726326e3e92: This command is restricted to the super admin
 27350d00b70d: Uploading...
 295bb704f520: Language
+29d3526dc6c1: '{target} is a configured super admin (ADMIN_USERS); edit .env to remove them'
 2bc28481a223: Automatically delete link messages
 2c055973c8bc: Please try again later, or send the link in the chat
 30364e475d07: This is not your operation
 3065ed13e5f9: Get original link
+31e96079f781: View original topic
 33ccc7a4682a: Unsupported platform
 35277da314ea: You are not allowed to use this command
 373e2207fa07: No cache
@@ -45,6 +47,7 @@
 39b75e75d433: Video cover
 39d2213b4a9a: The whitelist is empty
 3a6fc1464f5f: Not in the whitelist
+3b7bbaf61c8f: Scheduled
 3d3eeb2bc9cd: Unknown configuration item
 3fea7ca76cde: Reactions
 405ba1795958: Topic Configuration
@@ -81,6 +84,7 @@
 4a95dc279e92: '**Send a share link to parse it**'
 4e9ce9dfe13d: Hide Title
 4fb5f29ee802: Please add a link or reply to a message
+51879c5df92c: No parse results
 5348dcac296c: Parsing failed
 55374d7b243c: Comments
 569c1f28ab00: Packaging...
@@ -92,6 +96,7 @@
 5f3b5d4e0055: '**Commands:**'
 5f411223ca5a: Back
 607e7a4f377f: views
+626af56154f3: Scheduled time reached, waiting to go live
 6740d8c7b274: Reply to message
 6769c172299c: You are not an admin of this chat, no permission to modify configuration
 68957ac274c5: Downloading... | {current * 100 / total:.0f}%
@@ -111,11 +116,14 @@
 
   <b>Feedback: @MisakaSisters</b>'
 816de50b9e0e: Please enter the link in the chat box
+83137c83f049: Not live yet
 8472b9d2a8a9: Votes
 868afb493654: Select configuration target
 876f8af3d499: '**Source: [GitHub](https://github.com/BraveSail/shirobako)**'
 8a8672da4ab7: Unsupported configuration item
+8e5cfa901e4c: View original video
 91f015aa09bc: Reply to someone's message, or give a user ID
+928956c8dc64: The selected message was replaced or deleted before media could be attached; the content is cached, so select it again for an instant reply
 945599b91845: Disable parsing progress
 968e5675d74c: '**Supported platforms:**'
 9b3dbf3e3f85: Hide bottom "Source"
@@ -124,6 +132,7 @@
 a3e3b88377c8: Start
 a4acafd79982: Already in the whitelist
 ab480060abb1: Do not display error logs
+abb4f126ca1f: 'Parse error:'
 ad4fff48f141: No permission
 ad66098d7867: Retain error logs
 aef1e20b40db: '"{title}"'
@@ -131,8 +140,10 @@ b1dae9bc5cab: Administrator
 b3bbb48dcb10: Parsing too frequently, please try again after {e.retry_after:.1f}s
 b6aaf8f2a2be: Individual configuration within group
 b765e4eb1844: Original link
+be009335de36: Downloading... | {min(100, current * 100 / total):.0f}%
 be6f406c8f81: Personal Configuration
 bebccdf7a76e: Invalid link format
+c01631f515e4: Start time not announced
 c039b80e17dd: Aggregate Parsing
 c11154582f8a: Hide Introduction
 c2236f70c559: Bypass cache parsing
@@ -143,6 +154,7 @@ c909e6eb65aa: Share
 d147c9a262cf: X returned no translation (this post may not be translatable)
 d2282636abc7: Configuration panel
 d34addb9b2f0: Cache cleared
+d3f48342eede: Starts in
 d4b153707c28: Available to whitelisted users only
 d5631690265c: Unrecognized configuration target
 d5a73b0c7f2f: Upload

@@ -33,10 +33,12 @@
 2726326e3e92: Ta komenda jest zarezerwowana dla superadministratora
 27350d00b70d: Przesyłanie...
 295bb704f520: Język
+29d3526dc6c1: '{target} jest skonfigurowanym superadministratorem (ADMIN_USERS); aby usunąć, zmień .env'
 2bc28481a223: Automatyczne usuwanie wiadomości z linkami
 2c055973c8bc: Spróbuj ponownie później lub wyślij link na czacie
 30364e475d07: To nie jest twoja operacja
 3065ed13e5f9: Pobierz oryginalny link
+31e96079f781: Zobacz oryginalny temat
 33ccc7a4682a: Nieobsługiwana platforma
 35277da314ea: Nie masz uprawnień do użycia tego polecenia
 373e2207fa07: Brak pamięci podręcznej
@@ -45,6 +47,7 @@
 39b75e75d433: Miniatura wideo
 39d2213b4a9a: Lista dozwolonych jest pusta
 3a6fc1464f5f: Nie ma go na liście dozwolonych
+3b7bbaf61c8f: Zaplanowano
 3d3eeb2bc9cd: Nieznana opcja konfiguracji
 3fea7ca76cde: Reakcje
 405ba1795958: Konfiguracja tematu
@@ -81,6 +84,7 @@
 4a95dc279e92: '**Wyślij link do udostępnienia, aby go przetworzyć**'
 4e9ce9dfe13d: Ukryj tytuł
 4fb5f29ee802: Proszę dołączyć link lub odpowiedzieć na wiadomość
+51879c5df92c: Brak wyników analizy
 5348dcac296c: Nie udało się przeanalizować
 55374d7b243c: Komentarze
 569c1f28ab00: Pakowanie...
@@ -92,6 +96,7 @@
 5f3b5d4e0055: '**Polecenia:**'
 5f411223ca5a: Powrót
 607e7a4f377f: wyświetleń
+626af56154f3: Nadeszła zaplanowana godzina, oczekiwanie na rozpoczęcie
 6740d8c7b274: Odpowiedz na wiadomość
 6769c172299c: Nie jesteś administratorem tego czatu, nie masz uprawnień do zmiany konfiguracji
 68957ac274c5: Pobieranie... | {current * 100 / total:.0f}%
@@ -111,11 +116,14 @@
 
   <b>Opinie i sugestie: @MisakaSisters</b>'
 816de50b9e0e: Wpisz link w polu czatu
+83137c83f049: Transmisja jeszcze się nie rozpoczęła
 8472b9d2a8a9: Głosy
 868afb493654: Wybierz cel konfiguracji
 876f8af3d499: '**Źródło: [GitHub](https://github.com/BraveSail/shirobako)**'
 8a8672da4ab7: Nieobsługiwany element konfiguracji
+8e5cfa901e4c: Zobacz oryginalny film
 91f015aa09bc: Odpowiedz na czyjąś wiadomość lub podaj ID użytkownika
+928956c8dc64: Wybrana wiadomość została zastąpiona lub usunięta przed dołączeniem multimediów; treść jest w pamięci podręcznej — wybierz ją ponownie, aby otrzymać ją od razu
 945599b91845: Wyłącz postęp analizy
 968e5675d74c: '**Obsługiwane platformy:**'
 9b3dbf3e3f85: Ukryj dolny „Źródło”
@@ -124,6 +132,7 @@
 a3e3b88377c8: Start
 a4acafd79982: Już na liście dozwolonych
 ab480060abb1: Nie pokazuj dziennika błędów
+abb4f126ca1f: 'Błąd analizy:'
 ad4fff48f141: Brak uprawnień
 ad66098d7867: Zachowaj dziennik błędów
 aef1e20b40db: „{title}“
@@ -131,8 +140,10 @@ b1dae9bc5cab: Administrator
 b3bbb48dcb10: Analiza zbyt częsta, spróbuj ponownie za {e.retry_after:.1f}s
 b6aaf8f2a2be: Konfiguracja osobista w grupie
 b765e4eb1844: Oryginalny link
+be009335de36: Pobieranie... | {min(100, current * 100 / total):.0f}%
 be6f406c8f81: Konfiguracja osobista
 bebccdf7a76e: Nieprawidłowy format linku
+c01631f515e4: Godzina rozpoczęcia nie została ogłoszona
 c039b80e17dd: Agreguj analizę
 c11154582f8a: Ukryj wprowadzenie
 c2236f70c559: Omijanie analizy pamięci podręcznej
@@ -143,6 +154,7 @@ c909e6eb65aa: Udział
 d147c9a262cf: X nie zwrócił tłumaczenia (ten post może być nieprzetłumaczalny)
 d2282636abc7: Panel konfiguracji
 d34addb9b2f0: Pamięć podręczna wyczyszczona
+d3f48342eede: Rozpoczęcie za
 d4b153707c28: Tylko dla użytkowników z białej listy
 d5631690265c: Nie można rozpoznać celu konfiguracji
 d5a73b0c7f2f: Przesyłanie

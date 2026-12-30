@@ -33,10 +33,12 @@
 2726326e3e92: Bu komut yalnızca süper yöneticiye özeldir
 27350d00b70d: Yükleniyor...
 295bb704f520: Dil
+29d3526dc6c1: '{target} yapılandırılmış bir süper yöneticidir (ADMIN_USERS); kaldırmak için .env dosyasını düzenleyin'
 2bc28481a223: Bağlantı mesajlarını otomatik sil
 2c055973c8bc: Daha sonra tekrar deneyin veya bağlantıyı sohbete gönderin
 30364e475d07: Bu senin işlemin değil
 3065ed13e5f9: Orijinal bağlantıyı al
+31e96079f781: Orijinal konuyu görüntüle
 33ccc7a4682a: Desteklenmeyen platform
 35277da314ea: Bu komutu kullanma yetkiniz yok
 373e2207fa07: Önbellek yok
@@ -45,6 +47,7 @@
 39b75e75d433: Video kapağı
 39d2213b4a9a: İzin listesi boş
 3a6fc1464f5f: İzin listesinde değil
+3b7bbaf61c8f: Planlanan
 3d3eeb2bc9cd: Bilinmeyen yapılandırma öğesi
 3fea7ca76cde: Tepkiler
 405ba1795958: Konu yapılandırması
@@ -81,6 +84,7 @@
 4a95dc279e92: '**Ayrıştırmak için bir paylaşım bağlantısı gönderin**'
 4e9ce9dfe13d: Başlığı Gizle
 4fb5f29ee802: Lütfen bir link ekleyin veya bir mesaja yanıt verin
+51879c5df92c: Ayrıştırma sonucu yok
 5348dcac296c: Ayrıştırma başarısız
 55374d7b243c: Yorumlar
 569c1f28ab00: Paketleniyor...
@@ -92,6 +96,7 @@
 5f3b5d4e0055: '**Komutlar:**'
 5f411223ca5a: Geri
 607e7a4f377f: görüntüleme
+626af56154f3: Planlanan saate ulaşıldı, yayın bekleniyor
 6740d8c7b274: Mesaja yanıt ver
 6769c172299c: Bu sohbetin yöneticisi değilsiniz, yapılandırmayı değiştirme yetkiniz yok
 68957ac274c5: İndiriliyor... | {current * 100 / total:.0f}%
@@ -111,11 +116,14 @@
 
   <b>Sorun Bildirimi: @MisakaSisters</b>'
 816de50b9e0e: Lütfen sohbet kutusuna bağlantı girin
+83137c83f049: Henüz başlamadı
 8472b9d2a8a9: Oy
 868afb493654: Yapılandırma hedefi seçin
 876f8af3d499: '**Kaynak: [GitHub](https://github.com/BraveSail/shirobako)**'
 8a8672da4ab7: Desteklenmeyen yapılandırma öğesi
+8e5cfa901e4c: Orijinal videoyu görüntüle
 91f015aa09bc: Birinin mesajını yanıtlayın veya bir kullanıcı ID'si verin
+928956c8dc64: Seçilen mesaj medya eklenmeden önce değiştirildi veya silindi; içerik önbellekte, anında almak için tekrar seçin
 945599b91845: Çözümleme ilerlemesini devre dışı bırak
 968e5675d74c: '**Desteklenen platformlar:**'
 9b3dbf3e3f85: Alt "Kaynak"u gizle
@@ -124,6 +132,7 @@
 a3e3b88377c8: Başlat
 a4acafd79982: Zaten izin listesinde
 ab480060abb1: Hata günlüklerini gösterme
+abb4f126ca1f: 'Ayrıştırma hatası:'
 ad4fff48f141: Yetki yok
 ad66098d7867: Hata günlüklerini sakla
 aef1e20b40db: '"{title}"'
@@ -131,8 +140,10 @@ b1dae9bc5cab: Yönetici
 b3bbb48dcb10: Çözümleme çok sık yapılıyor, lütfen {e.retry_after:.1f} saniye sonra tekrar deneyin
 b6aaf8f2a2be: Grup içi kişisel yapılandırma
 b765e4eb1844: Orijinal bağlantı
+be009335de36: İndiriliyor... | {min(100, current * 100 / total):.0f}%
 be6f406c8f81: Kişisel yapılandırma
 bebccdf7a76e: Bağlantı formatı geçersiz
+c01631f515e4: Başlangıç saati açıklanmadı
 c039b80e17dd: Toplu çözümleme
 c11154582f8a: Özeti Gizle
 c2236f70c559: Önbellek çözümlemesini atla
@@ -143,6 +154,7 @@ c909e6eb65aa: Oran
 d147c9a262cf: X çeviri döndürmedi (bu gönderi çevrilemiyor olabilir)
 d2282636abc7: Yapılandırma paneli
 d34addb9b2f0: Önbellek temizlendi
+d3f48342eede: Başlamasına
 d4b153707c28: Yalnızca beyaz listedeki kullanıcılar için
 d5631690265c: Yapılandırma hedefi tanınamadı
 d5a73b0c7f2f: Yükle

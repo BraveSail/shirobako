@@ -33,10 +33,12 @@
 2726326e3e92: Lệnh này chỉ dành cho quản trị viên cấp cao
 27350d00b70d: Đang tải lên...
 295bb704f520: Ngôn ngữ
+29d3526dc6c1: '{target} là quản trị viên cấp cao trong cấu hình (ADMIN_USERS); sửa .env để xóa'
 2bc28481a223: Tự động xóa tin nhắn liên kết
 2c055973c8bc: Vui lòng thử lại sau hoặc gửi liên kết vào cuộc trò chuyện
 30364e475d07: Đây không phải thao tác của bạn
 3065ed13e5f9: Lấy liên kết gốc
+31e96079f781: Xem chủ đề gốc
 33ccc7a4682a: Nền tảng không được hỗ trợ
 35277da314ea: Bạn không có quyền sử dụng lệnh này
 373e2207fa07: Không có bộ nhớ đệm
@@ -45,6 +47,7 @@
 39b75e75d433: Ảnh bìa video
 39d2213b4a9a: Danh sách trắng trống
 3a6fc1464f5f: Không có trong danh sách trắng
+3b7bbaf61c8f: Dự kiến phát
 3d3eeb2bc9cd: Mục cấu hình không xác định
 3fea7ca76cde: Cảm xúc
 405ba1795958: Cấu hình chủ đề
@@ -81,6 +84,7 @@
 4a95dc279e92: '**Gửi liên kết chia sẻ để phân tích**'
 4e9ce9dfe13d: Ẩn tiêu đề
 4fb5f29ee802: Vui lòng thêm liên kết hoặc trả lời một tin nhắn
+51879c5df92c: Không có kết quả phân tích
 5348dcac296c: Phân tích thất bại
 55374d7b243c: Bình luận
 569c1f28ab00: Đang đóng gói...
@@ -92,6 +96,7 @@
 5f3b5d4e0055: '**Lệnh:**'
 5f411223ca5a: Quay lại
 607e7a4f377f: lượt xem
+626af56154f3: Đã đến giờ dự kiến, đang chờ phát trực tiếp
 6740d8c7b274: Trả lời tin nhắn
 6769c172299c: Bạn không phải là quản trị viên của cuộc trò chuyện này, không có quyền thay đổi cấu hình
 68957ac274c5: Đang tải xuống... | {current * 100 / total:.0f}%
@@ -111,11 +116,14 @@
 
   <b>Phản hồi vấn đề: @MisakaSisters</b>'
 816de50b9e0e: Vui lòng nhập liên kết trong hộp chat
+83137c83f049: Chưa phát trực tiếp
 8472b9d2a8a9: Số phiếu
 868afb493654: Chọn mục tiêu cấu hình
 876f8af3d499: '**Mã nguồn: [GitHub](https://github.com/BraveSail/shirobako)**'
 8a8672da4ab7: Mục cấu hình không được hỗ trợ
+8e5cfa901e4c: Xem video gốc
 91f015aa09bc: Hãy trả lời tin nhắn của ai đó, hoặc cho biết ID người dùng
+928956c8dc64: Tin nhắn đã chọn bị thay thế hoặc xóa trước khi đính kèm phương tiện; nội dung đã được lưu bộ nhớ đệm, hãy chọn lại để nhận ngay
 945599b91845: Vô hiệu hóa tiến trình phân tích
 968e5675d74c: '**Nền tảng được hỗ trợ:**'
 9b3dbf3e3f85: Ẩn "Nguồn" ở dưới cùng
@@ -124,6 +132,7 @@
 a3e3b88377c8: Bắt đầu
 a4acafd79982: Đã có trong danh sách trắng
 ab480060abb1: Không hiển thị nhật ký lỗi
+abb4f126ca1f: 'Lỗi phân tích:'
 ad4fff48f141: Không có quyền
 ad66098d7867: Giữ lại nhật ký lỗi
 aef1e20b40db: '"{title}"'
@@ -131,8 +140,10 @@ b1dae9bc5cab: Quản trị viên
 b3bbb48dcb10: Phân tích quá thường xuyên, vui lòng thử lại sau {e.retry_after:.1f} giây
 b6aaf8f2a2be: Cấu hình cá nhân trong nhóm
 b765e4eb1844: Liên kết nguyên bản
+be009335de36: Đang tải xuống... | {min(100, current * 100 / total):.0f}%
 be6f406c8f81: Cấu hình cá nhân
 bebccdf7a76e: Định dạng liên kết không hợp lệ
+c01631f515e4: Chưa công bố thời gian phát
 c039b80e17dd: Phân tích tổng hợp
 c11154582f8a: Ẩn phần giới thiệu
 c2236f70c559: Bypass cache parsing
@@ -143,6 +154,7 @@ c909e6eb65aa: Tỷ lệ
 d147c9a262cf: X không trả về bản dịch (bài đăng này có thể không dịch được)
 d2282636abc7: Bảng cấu hình
 d34addb9b2f0: Đã xóa bộ nhớ đệm
+d3f48342eede: Còn lại
 d4b153707c28: Chỉ dành cho người dùng trong danh sách trắng
 d5631690265c: Không thể nhận diện mục tiêu cấu hình
 d5a73b0c7f2f: Tải lên

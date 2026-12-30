@@ -33,10 +33,12 @@
 2726326e3e92: Este comando está restringido al superadministrador
 27350d00b70d: Subiendo...
 295bb704f520: Idioma
+29d3526dc6c1: '{target} es un superadministrador configurado (ADMIN_USERS); edita .env para quitarlo'
 2bc28481a223: Eliminar automáticamente mensajes con enlaces
 2c055973c8bc: Vuelve a intentarlo más tarde o envía el enlace al chat
 30364e475d07: Esta no es tu acción
 3065ed13e5f9: Obtener enlace original
+31e96079f781: Ver tema original
 33ccc7a4682a: Plataforma no soportada
 35277da314ea: No tienes permiso para usar este comando
 373e2207fa07: Sin caché
@@ -45,6 +47,7 @@
 39b75e75d433: Portada del vídeo
 39d2213b4a9a: La lista blanca está vacía
 3a6fc1464f5f: No está en la lista blanca
+3b7bbaf61c8f: Programado
 3d3eeb2bc9cd: Opción de configuración desconocida
 3fea7ca76cde: Reacciones
 405ba1795958: Configuración del tema
@@ -81,6 +84,7 @@
 4a95dc279e92: '**Envía un enlace compartido para analizarlo**'
 4e9ce9dfe13d: Ocultar título
 4fb5f29ee802: Por favor añade un enlace o responde a un mensaje
+51879c5df92c: Sin resultados de análisis
 5348dcac296c: Error al analizar
 55374d7b243c: Comentarios
 569c1f28ab00: Empaquetando...
@@ -92,6 +96,7 @@
 5f3b5d4e0055: '**Comandos:**'
 5f411223ca5a: Volver
 607e7a4f377f: visualizaciones
+626af56154f3: Hora programada alcanzada, esperando el inicio
 6740d8c7b274: Responder al mensaje
 6769c172299c: No eres administrador de este chat, no tienes permiso para modificar la configuración
 68957ac274c5: Descargando... | {current * 100 / total:.0f}%
@@ -111,11 +116,14 @@
 
   <b>Comentarios y sugerencias: @MisakaSisters</b>'
 816de50b9e0e: Por favor, introduce un enlace en el chat
+83137c83f049: Aún no está en directo
 8472b9d2a8a9: Votos
 868afb493654: Seleccionar objetivo de configuración
 876f8af3d499: '**Código: [GitHub](https://github.com/BraveSail/shirobako)**'
 8a8672da4ab7: Opción de configuración no soportada
+8e5cfa901e4c: Ver vídeo original
 91f015aa09bc: Responde al mensaje de alguien, o indica un ID de usuario
+928956c8dc64: El mensaje seleccionado fue reemplazado o eliminado antes de adjuntar los medios; el contenido está en caché, vuelve a seleccionarlo para obtenerlo al instante
 945599b91845: Desactivar progreso de análisis
 968e5675d74c: '**Plataformas compatibles:**'
 9b3dbf3e3f85: Ocultar "Fuente" en la parte inferior
@@ -124,6 +132,7 @@
 a3e3b88377c8: Iniciar
 a4acafd79982: Ya está en la lista blanca
 ab480060abb1: No mostrar registros de errores
+abb4f126ca1f: 'Error de análisis:'
 ad4fff48f141: Sin permiso
 ad66098d7867: Conservar registros de errores
 aef1e20b40db: «{title}»
@@ -131,8 +140,10 @@ b1dae9bc5cab: Administrador
 b3bbb48dcb10: Análisis demasiado frecuente, por favor intenta de nuevo en {e.retry_after:.1f}s
 b6aaf8f2a2be: Configuración personal en el grupo
 b765e4eb1844: Enlace original
+be009335de36: Descargando... | {min(100, current * 100 / total):.0f}%
 be6f406c8f81: Configuración personal
 bebccdf7a76e: Formato de enlace inválido
+c01631f515e4: Hora de inicio no anunciada
 c039b80e17dd: Análisis agregado
 c11154582f8a: Ocultar introducción
 c2236f70c559: Analizar sin usar caché
@@ -143,6 +154,7 @@ c909e6eb65aa: Porcentaje
 d147c9a262cf: X no devolvió traducción (puede que esta publicación no sea traducible)
 d2282636abc7: Panel de configuración
 d34addb9b2f0: Caché borrada
+d3f48342eede: Comienza en
 d4b153707c28: Solo para usuarios en la lista blanca
 d5631690265c: No se puede reconocer el objetivo de configuración
 d5a73b0c7f2f: Subir

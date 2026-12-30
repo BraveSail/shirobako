@@ -33,10 +33,12 @@
 2726326e3e92: Perintah ini hanya untuk super admin
 27350d00b70d: Sedang mengunggah...
 295bb704f520: Bahasa
+29d3526dc6c1: '{target} adalah super admin di konfigurasi (ADMIN_USERS); ubah .env untuk menghapusnya'
 2bc28481a223: Hapus otomatis pesan tautan
 2c055973c8bc: Coba lagi nanti, atau kirim tautan di chat
 30364e475d07: Ini bukan tindakan Anda
 3065ed13e5f9: Dapatkan tautan asli
+31e96079f781: Lihat topik asli
 33ccc7a4682a: Platform tidak didukung
 35277da314ea: Anda tidak diizinkan menggunakan perintah ini
 373e2207fa07: Tidak ada cache
@@ -45,6 +47,7 @@
 39b75e75d433: Sampul video
 39d2213b4a9a: Daftar putih kosong
 3a6fc1464f5f: Tidak ada di daftar putih
+3b7bbaf61c8f: Dijadwalkan
 3d3eeb2bc9cd: Item konfigurasi tidak dikenal
 3fea7ca76cde: Reaksi
 405ba1795958: Konfigurasi topik
@@ -81,6 +84,7 @@
 4a95dc279e92: '**Kirim tautan berbagi untuk diurai**'
 4e9ce9dfe13d: Sembunyikan judul
 4fb5f29ee802: Harap sertakan tautan atau balas pesan
+51879c5df92c: Tidak ada hasil penguraian
 5348dcac296c: Gagal mengurai
 55374d7b243c: Komentar
 569c1f28ab00: Sedang mengemas...
@@ -92,6 +96,7 @@
 5f3b5d4e0055: '**Perintah:**'
 5f411223ca5a: Kembali
 607e7a4f377f: tayangan
+626af56154f3: Waktu terjadwal telah tiba, menunggu siaran dimulai
 6740d8c7b274: Balas pesan
 6769c172299c: Anda bukan admin obrolan ini, tidak berwenang mengubah konfigurasi
 68957ac274c5: Sedang mengunduh... | {current * 100 / total:.0f}%
@@ -111,11 +116,14 @@
 
   <b>Umpan Balik Masalah: @MisakaSisters</b>'
 816de50b9e0e: Silakan masukkan tautan di kotak obrolan
+83137c83f049: Belum mulai siaran
 8472b9d2a8a9: Suara
 868afb493654: Pilih target konfigurasi
 876f8af3d499: '**Sumber: [GitHub](https://github.com/BraveSail/shirobako)**'
 8a8672da4ab7: Opsi konfigurasi tidak didukung
+8e5cfa901e4c: Lihat video asli
 91f015aa09bc: Balas pesan seseorang, atau berikan ID pengguna
+928956c8dc64: Pesan yang dipilih telah diganti atau dihapus sebelum media sempat dilampirkan; konten sudah tersimpan di cache, pilih ulang untuk hasil instan
 945599b91845: Nonaktifkan progres parsing
 968e5675d74c: '**Platform yang didukung:**'
 9b3dbf3e3f85: Sembunyikan "Sumber" di bagian bawah
@@ -124,6 +132,7 @@
 a3e3b88377c8: Mulai
 a4acafd79982: Sudah ada di daftar putih
 ab480060abb1: Jangan tampilkan log kesalahan
+abb4f126ca1f: 'Kesalahan penguraian:'
 ad4fff48f141: Tidak ada izin
 ad66098d7867: Simpan log kesalahan
 aef1e20b40db: '"{title}"'
@@ -131,8 +140,10 @@ b1dae9bc5cab: Admin
 b3bbb48dcb10: Analisis terlalu sering, silakan coba lagi setelah {e.retry_after:.1f} detik
 b6aaf8f2a2be: Konfigurasi pribadi dalam grup
 b765e4eb1844: Tautan asli
+be009335de36: Sedang mengunduh... | {min(100, current * 100 / total):.0f}%
 be6f406c8f81: Konfigurasi pribadi
 bebccdf7a76e: Format tautan tidak valid
+c01631f515e4: Waktu mulai belum diumumkan
 c039b80e17dd: Pemrosesan agregat
 c11154582f8a: Sembunyikan deskripsi
 c2236f70c559: Melewati parsing cache
@@ -143,6 +154,7 @@ c909e6eb65aa: Persentase
 d147c9a262cf: X tidak mengembalikan terjemahan (postingan ini mungkin tidak dapat diterjemahkan)
 d2282636abc7: Panel konfigurasi
 d34addb9b2f0: Cache dihapus
+d3f48342eede: Mulai dalam
 d4b153707c28: Hanya untuk pengguna daftar putih
 d5631690265c: Target konfigurasi tidak dikenali
 d5a73b0c7f2f: Unggah

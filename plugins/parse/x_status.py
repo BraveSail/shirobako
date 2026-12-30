@@ -189,7 +189,9 @@ def _related(
     return None
 
 
-def _trending(trending: XTrending | None, media: Sequence[InputRichBlock]) -> InputRichBlockBlockQuotation | None:
+def _trending(
+    trending: XTrending | None, media: Sequence[InputRichBlock], *, lang: str = "",
+) -> InputRichBlockBlockQuotation | None:
     blocks: list[InputRichBlock] = []
     if trending and trending.title:
         blocks.append(InputRichBlockParagraph(RichTextBold(trending.title)))
@@ -197,7 +199,8 @@ def _trending(trending: XTrending | None, media: Sequence[InputRichBlock]) -> In
     if trending and trending.subtitle:
         blocks.append(InputRichBlockParagraph(trending.subtitle))
     if trending and trending.url:
-        blocks.append(InputRichBlockParagraph(RichTextUrl("查看原話題", trending.url)))
+        _t = t_[lang] if lang else t_
+        blocks.append(InputRichBlockParagraph(RichTextUrl(_t("查看原話題"), trending.url)))
     return InputRichBlockBlockQuotation(blocks) if blocks else None
 
 
@@ -295,7 +298,7 @@ def build_x_status_blocks(
         if reply := _related(status.reply, reply_media, polls, summary=summary, lang=lang, fold=fold):
             content.append(reply)
         content.extend(_post_content(status.main, polls, summary=summary, lang=lang, fold=fold, quoted=False))
-        if card := _trending(status.trending, trending_media):
+        if card := _trending(status.trending, trending_media, lang=lang):
             if content and isinstance(content[-1], InputRichBlockBlockQuotation):
                 content.append(InputRichBlockDivider())
             content.append(card)

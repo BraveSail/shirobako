@@ -366,9 +366,14 @@ def _upcoming(result, lang: str) -> InputRichBlockParagraph | None:
     if remaining > 0:
         days, minutes = divmod(ceil(remaining / 60), 24 * 60)
         hours, minutes = divmod(minutes, 60)
-        fallback = f"{days}d {hours:02}h {minutes:02}m"
-        if not lang or lang.startswith("zh"):
+        if lang == "zh-hant":
+            fallback = f"{days}天 {hours}小時 {minutes}分鐘"
+        elif not lang or lang.startswith("zh"):
             fallback = f"{days}天 {hours}小时 {minutes}分钟"
+        elif lang.startswith("ja"):
+            fallback = f"{days}日 {hours:02}時間 {minutes:02}分"
+        else:
+            fallback = f"{days}d {hours:02}h {minutes:02}m"
         parts.extend(("\n", _t("距开播"), ": ", RichTextDateTime(fallback, scheduled, "r")))
     else:
         parts.extend(("\n", _t("预计时间已到，等待开播")))

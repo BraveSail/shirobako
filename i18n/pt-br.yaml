@@ -33,10 +33,12 @@
 2726326e3e92: Este comando é restrito ao superadministrador
 27350d00b70d: Enviando...
 295bb704f520: Idioma
+29d3526dc6c1: '{target} é um superadministrador configurado (ADMIN_USERS); edite o .env para removê-lo'
 2bc28481a223: Excluir automaticamente mensagens de link
 2c055973c8bc: Tente novamente mais tarde ou envie o link no chat
 30364e475d07: Esta não é a sua operação
 3065ed13e5f9: Obter link original
+31e96079f781: Ver tópico original
 33ccc7a4682a: Plataforma não suportada
 35277da314ea: Você não tem permissão para usar este comando
 373e2207fa07: Sem cache
@@ -45,6 +47,7 @@
 39b75e75d433: Capa do vídeo
 39d2213b4a9a: A lista de permissões está vazia
 3a6fc1464f5f: Não está na lista de permissões
+3b7bbaf61c8f: Programado para
 3d3eeb2bc9cd: Opção de configuração desconhecida
 3fea7ca76cde: Reações
 405ba1795958: Configuração do tópico
@@ -81,6 +84,7 @@
 4a95dc279e92: '**Envie um link compartilhado para analisar**'
 4e9ce9dfe13d: Ocultar título
 4fb5f29ee802: Por favor, adicione um link ou responda a uma mensagem
+51879c5df92c: Nenhum resultado encontrado
 5348dcac296c: Falha ao analisar
 55374d7b243c: Comentários
 569c1f28ab00: Empacotando...
@@ -92,6 +96,7 @@
 5f3b5d4e0055: '**Comandos:**'
 5f411223ca5a: Voltar
 607e7a4f377f: visualizações
+626af56154f3: Horário previsto atingido, aguardando o início
 6740d8c7b274: Responder mensagem
 6769c172299c: Você não é administrador deste chat, não tem permissão para modificar a configuração
 68957ac274c5: Baixando... | {current * 100 / total:.0f}%
@@ -111,11 +116,14 @@
 
   <b>Feedback de problemas: @MisakaSisters</b>'
 816de50b9e0e: Por favor, insira o link na caixa de chat
+83137c83f049: Ainda não está ao vivo
 8472b9d2a8a9: Votos
 868afb493654: Selecione o alvo da configuração
 876f8af3d499: '**Código: [GitHub](https://github.com/BraveSail/shirobako)**'
 8a8672da4ab7: Opção de configuração não suportada
+8e5cfa901e4c: Ver vídeo original
 91f015aa09bc: Responda à mensagem de alguém ou informe um ID de usuário
+928956c8dc64: A mensagem selecionada foi substituída ou excluída antes de anexar a mídia; o conteúdo está em cache, basta selecionar novamente para envio imediato
 945599b91845: Desativar progresso de análise
 968e5675d74c: '**Plataformas suportadas:**'
 9b3dbf3e3f85: Ocultar "Source" na parte inferior
@@ -124,6 +132,7 @@
 a3e3b88377c8: Iniciar
 a4acafd79982: Já está na lista de permissões
 ab480060abb1: Não mostrar logs de erro
+abb4f126ca1f: 'Erro de análise:'
 ad4fff48f141: Sem permissão
 ad66098d7867: Manter registro de erros
 aef1e20b40db: '"{title}"'
@@ -131,8 +140,10 @@ b1dae9bc5cab: Administrador
 b3bbb48dcb10: Análise muito frequente, por favor tente novamente em {e.retry_after:.1f}s
 b6aaf8f2a2be: Configuração pessoal no grupo
 b765e4eb1844: Link original
+be009335de36: Baixando... | {min(100, current * 100 / total):.0f}%
 be6f406c8f81: Configuração pessoal
 bebccdf7a76e: Formato de link inválido
+c01631f515e4: Horário de início não divulgado
 c039b80e17dd: Análise agregada
 c11154582f8a: Ocultar resumo
 c2236f70c559: Ignorar análise de cache
@@ -143,6 +154,7 @@ c909e6eb65aa: Proporção
 d147c9a262cf: O X não retornou tradução (talvez esta publicação não seja traduzível)
 d2282636abc7: Painel de configuração
 d34addb9b2f0: Cache limpo
+d3f48342eede: Começa em
 d4b153707c28: Apenas para usuários na lista de permissões
 d5631690265c: Alvo da configuração não reconhecido
 d5a73b0c7f2f: Enviar
